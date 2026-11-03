@@ -1,0 +1,34 @@
+# Local n8n for vault — collects finds and posts them to the vault inbox.
+#
+#   cd n8n
+#   docker compose up -d        # start (also auto-starts with Docker Desktop)
+#   docker compose logs -f      # watch logs
+#   docker compose pull && docker compose up -d   # update n8n
+#
+# Editor: http://localhost:5678
+# From inside n8n, reach vault on your PC at http://host.docker.internal:<vault port>
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: vault-n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"   # localhost only, not exposed to your network
+    environment:
+      - GENERIC_TIMEZONE=Africa/Lagos
+      - TZ=Africa/Lagos
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+    volumes:
+      - vault_n8n_data:/home/node/.n8n
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  vault_n8n_data:

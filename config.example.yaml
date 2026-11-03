@@ -1,0 +1,99 @@
+# vault config — copy to config.yaml and edit
+# All paths are relative to the repo root unless absolute.
+
+database: data/vault.db
+
+# Your interests — used to filter scraped candidates
+# Match is case-insensitive keyword against title + description + tags
+interests:
+  topics:
+    - ai
+    - llm
+    - agents
+    - rag
+    - vector-db
+    - automation
+    - devtools
+    - cli
+    - rust
+    - python
+    - typescript
+    - web-scraping
+    - bots
+    - self-hosted
+    - indie-hacker
+  blocklist:
+    - crypto
+    - nft
+    - web3
+    - coin
+
+# Sources for the weekly scrape
+scraping:
+  max_candidates_per_week: 10
+  min_interest_match: 1   # at least N keywords must hit
+  sources:
+    github_trending:
+      enabled: true
+      languages: []        # empty = all
+      since: weekly
+    hackernews:
+      enabled: true
+      min_score: 50
+      max_items: 30
+    devto:
+      enabled: true
+      tags: [ai, devtools, python, rust, tutorial]
+      max_items: 20
+
+# LinkedIn posting behavior
+linkedin:
+  mode: review_queue         # review_queue | auto
+  posts_per_week: 2
+  preferred_days: [tuesday, thursday]
+  preferred_times: ["09:00", "17:00"]
+  voice_model: default       # default | custom — points to voice_samples table
+
+  # LLM backend for draft generation.
+  # Options: gemini (best free), ollama (local), ollama-cloud, groq, openrouter,
+  #          together, mistral, anthropic, openai, template (fallback), mock
+  # Set the matching API key env var (GEMINI_API_KEY, GROQ_API_KEY, etc.) before running.
+  llm_backend: gemini
+
+  # Model names per backend (override if you want a different one)
+  gemini_model: gemini-2.0-flash
+  ollama_url: http://localhost:11434
+  ollama_model: qwen2.5:7b
+  ollama_cloud_url: https://ollama.com
+  ollama_cloud_model: qwen2.5:7b
+  groq_model: llama-3.1-8b-instant
+  openrouter_model: meta-llama/llama-3.1-8b-instruct:free
+  together_model: meta-llama/Llama-3.1-8B-Instruct-Turbo
+  mistral_model: mistral-small-latest
+  anthropic_model: claude-3-5-sonnet-latest
+  openai_model: gpt-4o-mini
+
+  # Active learning: when you approve a draft, it becomes a new voice sample
+  # (with --edit, the edited version is the new sample). Set false to opt out.
+  learn_from_approvals: true
+  min_voice_score_to_learn: 0.0   # 0 = learn every approved draft; 0.7 = only good ones
+
+  # Posting caps (anti-spam)
+  daily_cap: 2
+  weekly_cap: 5
+  cooldown_hours: 4
+  active_hours_start: "09:00"
+  active_hours_end: "21:00"
+
+  # LinkedIn session — vault linkedin login --cookies-file PATH
+  cookies_path: data/linkedin_cookies.enc
+
+  # Posting behavior
+  post_dry_run: false          # true = don't actually click Post, just log
+  headless_browser: true       # false = visible browser (useful for debugging)
+
+# Telegram bot (phase 2)
+telegram:
+  enabled: false
+  token_env: TELEGRAM_BOT_TOKEN
+  allowed_chat_ids: []       # empty = any chat; lock to your user id for safety

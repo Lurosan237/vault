@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Project
+data/*.db
+data/*.db-journal
+config.yaml
+voice_samples/
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Secrets
+.env
+.env.*
+
+# Playwright
+.playwright/
+
+# Per-user data from the UI, agent scratch
+users/
+data/
+.mavis/
+.claude/settings.local.json
