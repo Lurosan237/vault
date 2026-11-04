@@ -439,6 +439,40 @@ def get_briefing(
 
 # ----- decisions ------------------------------------------------------------
 
+def reopen(conn: sqlite3.Connection, item_id: int) -> None:
+    """Undo a decision. The item goes back to the queue (analyzed, or new if it
+    was never analysed); a project it created is archived if still untouched
+    in the backlog."""
+    item = get_item(conn, item_id)
+    if item is None:
+        raise ValueError(f"no inbox item #{item_id}")
+    if item.project_id:
+        p = models.get_project(conn, item.project_id)
+        if p and p.status == models.STATUS_BACKLOG and p.source.startswith("inbox:"):
+            models.update_status(conn, p.id, models.STATUS_ARCHIVED)  # type: ignore[arg-type]
+    conn.execute(
+        """
+        UPDATE inbox_items
+        SET status = ?, decision = NULL, decision_note = NULL, project_id = NULL, decided_at = NULL
+        WHERE id = ?
+        """,
+        (STATUS_ANALYZED if item.analysis else STATUS_NEW, item_id),
+    )
+    conn.commit()
+
+
+def list_briefings(conn: sqlite3.Connection, limit: int = 30) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT b.id, b.title, b.analyst, b.created_at, COUNT(a.item_id) AS n_items
+        FROM briefings b LEFT JOIN analyses a ON a.briefing_id = b.id
+        GROUP BY b.id ORDER BY b.id DESC LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def decide(
     conn: sqlite3.Connection,
     item_id: int,

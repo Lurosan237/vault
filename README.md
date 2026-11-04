@@ -124,6 +124,23 @@ vault briefing                          # show the latest briefing
 
 Your decisions (and notes) are included in the next `review pending`, so the reviewer learns what you actually pick.
 
+### Desktop app (Windows)
+
+```bash
+vault-app                               # tray icon + app window (no console)
+vault app                               # same, from a terminal
+vault shortcut                          # add "vault" to the Start Menu (--remove to undo)
+```
+
+The app runs the local API in the tray and opens the UI in its own Edge app window. Closing the window keeps the API up for n8n; **Quit vault** in the tray menu stops it. The tray menu can also start a scrape or start/open n8n. Pages:
+
+- **Briefing**: the latest review as a front page: headline, summary, themes, and a card per find with relevance, what it is, why it matters to you, and recreate / new-idea suggestions. Decide with the buttons or the keyboard (`J`/`K` move, `R` recreate, `N` build new, `S` skip, `E` note, `U` undo).
+- **Inbox**: everything found, with filters and search; drop a link to add it to the next review.
+- **Projects**: backlog / active / paused / done, plus the weekend · month · long-haul mix.
+- **Desk**: review status, scrape now, n8n status and the endpoint to post to, sources, interests.
+
+Logs go to `data/vault-app.log`.
+
 ### Local API (for n8n)
 
 ```bash

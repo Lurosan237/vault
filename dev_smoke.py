@@ -936,6 +936,27 @@ def main() -> int:
                 del os.environ["VAULT_TEST_TOKEN"]
                 print("  ✓ single / list / batch posts, dedup, blocklist, decisions, briefing, token auth")
 
+            # 52. app endpoints: status, projects, reopen, UI, host guard
+            print("\n[52] desktop app endpoints...")
+            if _HAS_CONFIG:
+                st = client.get("/api/status").json()
+                assert st["inbox"]["decided"] >= 1 and "n8n" in st and st["last_briefing"]["title"]
+                d = client.post(f"/api/inbox/{new_id}/reopen").json()
+                assert d["decision"] is None and d["project_id"] is None
+                assert models.get_project(conn, proj_id).status == models.STATUS_BACKLOG, "other projects untouched"
+                arch = [p for p in client.get("/api/projects").json()["projects"] if p["status"] == "archived"]
+                assert arch, "reopen archives the untouched backlog project it created"
+                r = client.post(f"/api/projects/{proj_id}", json={"status": "active", "progress": 40, "note": "started"}).json()
+                assert r["status"] == "active" and r["progress"] == 40 and "started" in r["notes"]
+                assert client.post(f"/api/projects/{proj_id}", json={"status": "bogus"}).status_code == 400
+                assert client.get("/api/briefings").json()["briefings"][0]["n_items"] >= 1
+                assert client.get("/api/scrape").json()["running"] is False
+                page = client.get("/")
+                assert page.status_code == 200 and "/static/app.js?v=" in page.text and "__VAULT_TOKEN__" not in page.text
+                assert client.get("/static/app.css").status_code == 200
+                assert client.get("/api/health", headers={"Host": "evil.example"}).status_code == 400
+                print("  ✓ status, reopen (archives its project), project patch, UI page + assets, host guard")
+
     print("\n" + "=" * 60)
     print("ALL TESTS PASSED ✓")
     print("=" * 60)

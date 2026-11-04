@@ -1,25 +1,41 @@
-"""Local HTTP API — `vault serve`.
+"""Local HTTP API — `vault serve`, and the backend of the desktop app.
 
-n8n (or anything else on this machine) posts finds to POST /api/inbox. The
-desktop app will use the same API. Binds to 127.0.0.1 by default; if the
-token env var (api.token_env, default VAULT_API_TOKEN) is set, every /api
-call except /api/health must send it as the X-Vault-Token header.
+n8n (or anything else on this machine) posts finds to POST /api/inbox; the
+app's UI (src/vault/web) is served from / and uses the rest. Binds to
+127.0.0.1 by default. If the token env var (api.token_env, default
+VAULT_API_TOKEN) is set, every /api call except /api/health must send it as
+the X-Vault-Token header; the UI gets it injected into its page.
+
+Browser safety: only Host 127.0.0.1/localhost is accepted (blocks DNS
+rebinding), and there's no CORS, so other websites can't call this API
+(JSON bodies need a preflight they won't get).
 """
 
 from __future__ import annotations
 
+import dataclasses
+import html
 import os
 import secrets
 import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Iterator, Optional, Union
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from vault import __version__
 from vault import db as dbmod
-from vault import inbox
+from vault import inbox, models
 from vault.config import Config
 from vault.scraper.base import Candidate, interest_score
+
+WEB_DIR = Path(__file__).parent / "web"
 
 
 class InboxIn(BaseModel):
@@ -41,15 +57,107 @@ class DecisionIn(BaseModel):
     note: Optional[str] = None
 
 
+class ProjectPatch(BaseModel):
+    status: Optional[str] = None
+    progress: Optional[int] = None
+    size: Optional[str] = None
+    note: Optional[str] = None  # appended to notes
+
+
 def _tags(v: Union[list[str], str]) -> list[str]:
     if isinstance(v, str):
         v = v.split(",")
     return [t.strip().lower() for t in v if t and t.strip()]
 
 
+class _ScrapeJob:
+    """One background scrape at a time; the UI polls its state."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running = False
+        self.started_at: Optional[str] = None
+        self.finished_at: Optional[str] = None
+        self.result: Optional[dict[str, Any]] = None
+        self.error: Optional[str] = None
+
+    def state(self) -> dict[str, Any]:
+        return {
+            "running": self.running,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "result": self.result,
+            "error": self.error,
+        }
+
+    def start(self, cfg: Config) -> bool:
+        with self.lock:
+            if self.running:
+                return False
+            self.running = True
+            self.started_at = datetime.utcnow().isoformat(timespec="seconds")
+            self.error = None
+        threading.Thread(target=self._run, args=(cfg,), daemon=True).start()
+        return True
+
+    def _run(self, cfg: Config) -> None:
+        from vault.scraper.orchestrator import run_weekly_scrape
+
+        conn = dbmod.connect(cfg.database)
+        try:
+            s = run_weekly_scrape(conn, cfg)
+            self.result = {
+                "found": s.candidates_found,
+                "new": s.new_inserted,
+                "duplicates": s.duplicates_skipped,
+                "blocked": s.blocked,
+                "by_source": s.by_source,
+                "errors": s.errors,
+            }
+        except Exception as e:  # noqa: BLE001
+            self.error = str(e)
+        finally:
+            conn.close()
+            self.finished_at = datetime.utcnow().isoformat(timespec="seconds")
+            self.running = False
+
+
+class _N8nProbe:
+    """Checks n8n in a background thread so /api/status never waits on it
+    (a refused localhost connect takes ~1s on Windows)."""
+
+    def __init__(self, url: str, every: float = 15.0) -> None:
+        self.url = url.rstrip("/") + "/healthz"
+        self.every = every
+        self.reachable = False
+        self._started = False
+
+    def start(self) -> None:
+        if self._started:
+            return
+        self._started = True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self) -> None:
+        import time
+
+        import requests
+
+        while True:
+            try:
+                self.reachable = requests.get(self.url, timeout=3).ok
+            except Exception:  # noqa: BLE001
+                self.reachable = False
+            time.sleep(self.every)
+
+
 def create_app(cfg: Config) -> FastAPI:
     dbmod.init_db(cfg.database)
-    app = FastAPI(title="vault", version="0.2.0")
+    app = FastAPI(title="vault", version=__version__)
+    hosts = {"127.0.0.1", "localhost", cfg.api.host}
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=sorted(hosts) + ["testserver"])
+    scrape_job = _ScrapeJob()
+    n8n = _N8nProbe(cfg.api.n8n_url)
 
     def get_conn() -> Iterator[sqlite3.Connection]:
         conn = dbmod.connect(cfg.database, check_same_thread=False)
@@ -63,11 +171,49 @@ def create_app(cfg: Config) -> FastAPI:
         if expected and not secrets.compare_digest(x_vault_token or "", expected):
             raise HTTPException(status_code=401, detail="missing or wrong X-Vault-Token")
 
+    auth = [Depends(check_token)]
+
+    # ----- health / status ------------------------------------------------
+
     @app.get("/api/health")
     def health(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
         return {"ok": True, "inbox": inbox.counts(conn)}
 
-    @app.post("/api/inbox", dependencies=[Depends(check_token)])
+    @app.get("/api/status", dependencies=auth)
+    def status(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        proj_rows = conn.execute(
+            "SELECT status, COUNT(*) AS n FROM projects GROUP BY status"
+        ).fetchall()
+        last_runs = conn.execute(
+            """
+            SELECT source, finished_at, candidates_found, new_inserted, error
+            FROM scrape_runs WHERE id IN (SELECT MAX(id) FROM scrape_runs GROUP BY source)
+            ORDER BY source
+            """
+        ).fetchall()
+        briefs = inbox.list_briefings(conn, limit=1)
+        n8n.start()
+        return {
+            "version": __version__,
+            "inbox": inbox.counts(conn),
+            "projects": {r["status"]: r["n"] for r in proj_rows},
+            "mix": models.active_size_counts(conn),
+            "last_briefing": briefs[0] if briefs else None,
+            "scrape_runs": [dict(r) for r in last_runs],
+            "scrape": scrape_job.state(),
+            "interests": cfg.interests.topics,
+            "blocklist": cfg.interests.blocklist,
+            "sources": {
+                name: bool(sc.get("enabled", False)) for name, sc in cfg.scraping.sources.items()
+            },
+            "n8n": {"url": cfg.api.n8n_url, "reachable": n8n.reachable},
+            "api": {"host": cfg.api.host, "port": cfg.api.port,
+                    "token_required": bool(os.environ.get(cfg.api.token_env))},
+        }
+
+    # ----- inbox ----------------------------------------------------------
+
+    @app.post("/api/inbox", dependencies=auth)
     def post_inbox(
         body: Union[InboxBatch, list[InboxIn], InboxIn],
         conn: sqlite3.Connection = Depends(get_conn),
@@ -113,7 +259,7 @@ def create_app(cfg: Config) -> FastAPI:
                 duplicates.append(it.url)
         return {"added": added, "duplicates": duplicates, "errors": errors}
 
-    @app.get("/api/inbox", dependencies=[Depends(check_token)])
+    @app.get("/api/inbox", dependencies=auth)
     def get_inbox(
         status: Optional[str] = Query(default=None),
         limit: int = Query(default=50, ge=1, le=500),
@@ -126,7 +272,7 @@ def create_app(cfg: Config) -> FastAPI:
             "items": [i.to_dict() for i in inbox.list_items(conn, status=status, limit=limit)],
         }
 
-    @app.get("/api/inbox/{item_id}", dependencies=[Depends(check_token)])
+    @app.get("/api/inbox/{item_id}", dependencies=auth)
     def get_inbox_item(
         item_id: int, conn: sqlite3.Connection = Depends(get_conn)
     ) -> dict[str, Any]:
@@ -135,7 +281,7 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(404, f"no inbox item #{item_id}")
         return item.to_dict()
 
-    @app.post("/api/inbox/{item_id}/decision", dependencies=[Depends(check_token)])
+    @app.post("/api/inbox/{item_id}/decision", dependencies=auth)
     def post_decision(
         item_id: int, body: DecisionIn, conn: sqlite3.Connection = Depends(get_conn)
     ) -> dict[str, Any]:
@@ -145,14 +291,28 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(400, str(e)) from e
         return {"id": item_id, "decision": body.decision, "project_id": project_id}
 
-    @app.get("/api/briefings/latest", dependencies=[Depends(check_token)])
+    @app.post("/api/inbox/{item_id}/reopen", dependencies=auth)
+    def post_reopen(item_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        try:
+            inbox.reopen(conn, item_id)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        return inbox.get_item(conn, item_id).to_dict()  # type: ignore[union-attr]
+
+    # ----- briefings ------------------------------------------------------
+
+    @app.get("/api/briefings", dependencies=auth)
+    def get_briefings(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        return {"briefings": inbox.list_briefings(conn)}
+
+    @app.get("/api/briefings/latest", dependencies=auth)
     def latest_briefing(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
         b = inbox.get_briefing(conn)
         if b is None:
             raise HTTPException(404, "no briefings yet")
         return b
 
-    @app.get("/api/briefings/{briefing_id}", dependencies=[Depends(check_token)])
+    @app.get("/api/briefings/{briefing_id}", dependencies=auth)
     def get_briefing(
         briefing_id: int, conn: sqlite3.Connection = Depends(get_conn)
     ) -> dict[str, Any]:
@@ -160,5 +320,72 @@ def create_app(cfg: Config) -> FastAPI:
         if b is None:
             raise HTTPException(404, f"no briefing #{briefing_id}")
         return b
+
+    # ----- projects -------------------------------------------------------
+
+    @app.get("/api/projects", dependencies=auth)
+    def get_projects(
+        status: Optional[str] = Query(default=None),
+        conn: sqlite3.Connection = Depends(get_conn),
+    ) -> dict[str, Any]:
+        if status and status not in models.ALL_STATUSES:
+            raise HTTPException(400, f"status must be one of {models.ALL_STATUSES}")
+        projects = models.list_projects(conn, status=status, limit=500)
+        return {
+            "projects": [dataclasses.asdict(p) for p in projects],
+            "mix": models.active_size_counts(conn),
+        }
+
+    @app.post("/api/projects/{project_id}", dependencies=auth)
+    def patch_project(
+        project_id: int, body: ProjectPatch, conn: sqlite3.Connection = Depends(get_conn)
+    ) -> dict[str, Any]:
+        p = models.get_project(conn, project_id)
+        if p is None:
+            raise HTTPException(404, f"no project #{project_id}")
+        try:
+            if body.status:
+                models.update_status(conn, project_id, body.status, touch_promoted=True)
+            if body.progress is not None:
+                models.update_progress(conn, project_id, body.progress)
+            if body.size is not None:
+                if body.size and body.size not in models.ALL_SIZES:
+                    raise ValueError(f"size must be one of {models.ALL_SIZES}")
+                models.update_field(conn, project_id, "size", body.size or None)
+            if body.note:
+                stamp = datetime.now().strftime("%Y-%m-%d")
+                notes = (p.notes + "\n" if p.notes else "") + f"[{stamp}] {body.note.strip()}"
+                models.update_field(conn, project_id, "notes", notes)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return dataclasses.asdict(models.get_project(conn, project_id))  # type: ignore[arg-type]
+
+    # ----- scrape ---------------------------------------------------------
+
+    @app.get("/api/scrape", dependencies=auth)
+    def get_scrape() -> dict[str, Any]:
+        return scrape_job.state()
+
+    @app.post("/api/scrape", dependencies=auth)
+    def post_scrape() -> dict[str, Any]:
+        started = scrape_job.start(cfg)
+        return {"started": started, **scrape_job.state()}
+
+    # ----- UI -------------------------------------------------------------
+
+    if WEB_DIR.exists():
+
+        @app.get("/", include_in_schema=False)
+        def index() -> HTMLResponse:
+            page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+            token = os.environ.get(cfg.api.token_env, "")
+            page = page.replace("__VAULT_TOKEN__", html.escape(token, quote=True))
+            # Cache-bust assets by mtime so an updated UI is never served stale.
+            for asset in ("app.js", "app.css"):
+                stamp = int((WEB_DIR / asset).stat().st_mtime)
+                page = page.replace(f"/static/{asset}", f"/static/{asset}?v={stamp}")
+            return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+        app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
     return app

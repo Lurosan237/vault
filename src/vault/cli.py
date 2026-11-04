@@ -571,6 +571,44 @@ def serve(ctx: click.Context, host: str | None, port: int | None):
     uvicorn.run(create_app(cfg), host=host, port=port, log_level="info")
 
 
+@cli.command("app")
+def app_cmd():
+    """Start the desktop app (tray + window). Same as the vault-app launcher."""
+    from vault.desktop import main as desktop_main
+
+    desktop_main()
+
+
+@cli.command()
+@click.option("--remove", is_flag=True, help="Delete the shortcut instead.")
+def shortcut(remove: bool):
+    """Add vault to the Windows Start Menu (runs the vault-app launcher)."""
+    import os
+    import subprocess
+
+    from vault.desktop import ROOT, write_ico
+
+    start_menu = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+    lnk = start_menu / "vault.lnk"
+    if remove:
+        lnk.unlink(missing_ok=True)
+        console.print(f"[green]✓[/green] removed {lnk}", highlight=False)
+        return
+    target = Path(sys.executable).with_name("vault-app.exe")
+    if not target.exists():
+        raise click.ClickException(f"{target} not found — run: pip install -e .")
+    ico = write_ico(ROOT / "data" / "vault.ico")
+    ps = (
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:VAULT_LNK);"
+        "$s.TargetPath = $env:VAULT_TARGET; $s.WorkingDirectory = $env:VAULT_ROOT;"
+        "$s.IconLocation = $env:VAULT_ICO; $s.Description = 'vault - scouting desk'; $s.Save()"
+    )
+    env = {**os.environ, "VAULT_LNK": str(lnk), "VAULT_TARGET": str(target),
+           "VAULT_ROOT": str(ROOT), "VAULT_ICO": str(ico)}
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, env=env)
+    console.print(f"[green]✓[/green] Start Menu shortcut: {lnk}", highlight=False)
+
+
 # ---------- LinkedIn drafts (placeholder for voice) -------------------------
 
 @cli.group()

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="vault-token" content="__VAULT_TOKEN__">
+  <meta name="color-scheme" content="light dark">
+  <title>vault</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <a class="wordmark" href="#/briefing">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><use href="/static/icon.svg#mark"/></svg>
+        <span>vault</span>
+      </a>
+      <p class="tagline">scouting desk</p>
+      <nav class="nav">
+        <a href="#/briefing" data-route="briefing">Briefing</a>
+        <a href="#/inbox" data-route="inbox">Inbox <span class="badge" id="badge-inbox" hidden></span></a>
+        <a href="#/projects" data-route="projects">Projects</a>
+        <a href="#/desk" data-route="desk">Desk</a>
+      </nav>
+      <div class="rail-foot">
+        <div class="signal" id="sig-review"><i></i><span>review</span><em>—</em></div>
+        <div class="signal" id="sig-n8n"><i></i><span>n8n</span><em>—</em></div>
+        <div class="signal" id="sig-api"><i></i><span>api</span><em>—</em></div>
+        <button class="theme-toggle" id="theme-toggle" title="Switch theme (t)">◐ <span>theme</span></button>
+      </div>
+    </aside>
+    <main class="main" id="main" tabindex="-1">
+      <div class="loading">Loading…</div>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

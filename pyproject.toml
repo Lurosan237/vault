@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vault"
-version = "0.1.0"
+version = "0.2.0"
 description = "Personal project + content machine: weekly scraped inspiration, project vault, LinkedIn automation in your voice"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,13 +26,20 @@ dependencies = [
 linkedin = ["playwright>=1.40"]
 telegram = ["python-telegram-bot>=20.7"]
 ai = ["openai>=1.10", "anthropic>=0.18"]
-dev = ["pytest>=7.4", "ruff>=0.1"]
+dev = ["pytest>=7.4", "ruff>=0.1", "httpx>=0.27"]
+app = ["pystray>=0.19", "pillow>=10"]
 
 [project.scripts]
 vault = "vault.cli:main"
 
+[project.gui-scripts]
+vault-app = "vault.desktop:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+vault = ["web/*"]
 
 [tool.ruff]
 line-length = 100

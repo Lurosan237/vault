@@ -95,6 +95,7 @@ class ApiConfig:
     host: str = "127.0.0.1"
     port: int = 8765
     token_env: str = "VAULT_API_TOKEN"  # if that env var is set, require X-Vault-Token
+    n8n_url: str = "http://127.0.0.1:5678"  # for the app's status check
 
 
 @dataclass
@@ -167,6 +168,7 @@ class Config:
                 host=api_data.get("host", "127.0.0.1"),
                 port=int(api_data.get("port", 8765)),
                 token_env=api_data.get("token_env", "VAULT_API_TOKEN"),
+                n8n_url=api_data.get("n8n_url", "http://127.0.0.1:5678"),
             ),
         )
 
@@ -233,6 +235,7 @@ def save_config(cfg: Config, path: str | Path = DEFAULT_CONFIG_PATH) -> None:
             "host": cfg.api.host,
             "port": cfg.api.port,
             "token_env": cfg.api.token_env,
+            "n8n_url": cfg.api.n8n_url,
         },
     }
     with p.open("w") as f:

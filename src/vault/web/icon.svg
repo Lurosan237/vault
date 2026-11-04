@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <symbol id="mark" viewBox="0 0 32 32">
+    <rect x="2" y="2" width="28" height="28" rx="7" fill="#c2410c"/>
+    <circle cx="16" cy="16" r="8.5" fill="none" stroke="#fbf9f4" stroke-width="2.4"/>
+    <path d="M16 7.5v3.2M16 21.3v3.2M7.5 16h3.2M21.3 16h3.2" stroke="#fbf9f4" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="16" cy="16" r="2.4" fill="#fbf9f4"/>
+  </symbol>
+  <use href="#mark"/>
+</svg>
