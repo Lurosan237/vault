@@ -828,6 +828,8 @@ def main() -> int:
             payload = ib.review_payload(conn, ["ai", "agents"], limit=10)
             ids = {i["id"] for i in payload["items"]}
             assert {iid, iid3} <= ids and payload["format_version"] == ib.REVIEW_FORMAT_VERSION
+            order = [i["id"] for i in payload["items"]]
+            assert order == sorted(order), "review queue is oldest first"
             res = ib.submit_review(conn, {
                 "format_version": ib.REVIEW_FORMAT_VERSION,
                 "analyst": "test",

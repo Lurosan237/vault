@@ -272,13 +272,17 @@ def review_payload(
     limit: int = 40,
     include_analyzed: bool = False,
 ) -> dict[str, Any]:
-    """Everything a reviewer needs in one JSON object."""
+    """Everything a reviewer needs in one JSON object.
+
+    Oldest first, so nothing waits forever and each scrape batch (already
+    balanced across sources) is reviewed together. Sorting by keyword score
+    here let tag-heavy sources (dev.to) crowd out the rest."""
     statuses = [STATUS_NEW] + ([STATUS_ANALYZED] if include_analyzed else [])
     marks = ",".join("?" * len(statuses))
     rows = conn.execute(
         f"""
         SELECT * FROM inbox_items WHERE status IN ({marks})
-        ORDER BY COALESCE(prefilter_score, 0) DESC, created_at DESC LIMIT ?
+        ORDER BY created_at ASC, id ASC LIMIT ?
         """,
         [*statuses, limit],
     ).fetchall()
