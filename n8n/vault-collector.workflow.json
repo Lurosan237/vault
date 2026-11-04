@@ -1,0 +1,163 @@
+{
+  "id": "tCDfdLQoMepFDUBW",
+  "name": "vault — collector",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 7,19 * * *"
+            }
+          ]
+        }
+      },
+      "id": "6c1f0d3e-0a51-4c8e-9a5e-0d6c2f1b7a01",
+      "name": "Twice a day",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "6c1f0d3e-0a51-4c8e-9a5e-0d6c2f1b7a02",
+      "name": "Run by hand",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The feeds vault watches. Edit freely: name (used as the source label),\n// url (any RSS/Atom feed), take (max items per run), tags, and maxAge\n// (hours; default 30). vault drops duplicates, so a long window never repeats.\n// Reddit: one combined feed, because Reddit rate-limits back-to-back requests.\nconst feeds = [\n  { name: 'reddit', take: 8, tags: ['reddit'],\n    url: 'https://www.reddit.com/r/selfhosted+LocalLLaMA+SideProject+n8n+Python/top/.rss?t=day' },\n  { name: 'show-hn', take: 5, maxAge: 72, tags: ['hn', 'show-hn'], url: 'https://hnrss.org/show?points=100' },\n  { name: 'lobsters', take: 5, tags: ['lobsters'], url: 'https://lobste.rs/rss' },\n  { name: 'simonwillison', take: 3, tags: ['blog', 'ai'], url: 'https://simonwillison.net/atom/everything/' },\n  { name: 'tldr-ai', take: 1, maxAge: 48, tags: ['newsletter', 'ai'], url: 'https://tldr.tech/api/rss/ai' },\n  { name: 'tldr-dev', take: 1, maxAge: 48, tags: ['newsletter'], url: 'https://tldr.tech/api/rss/webdev' },\n  { name: 'console-dev', take: 3, maxAge: 192, tags: ['newsletter', 'devtools'], url: 'https://console.dev/rss.xml' },\n  { name: 'yt-fireship', take: 2, tags: ['youtube'], url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA' },\n  { name: 'yt-theo', take: 2, tags: ['youtube'], url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCbRP3c757lWg9M-U7TyEkXA' },\n  { name: 'yt-primetime', take: 2, tags: ['youtube'], url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCUyeluBRhGPCW4rPe_UvBZQ' },\n  { name: 'producthunt', take: 5, tags: ['producthunt', 'devtools'], url: 'https://www.producthunt.com/feed?category=developer-tools' },\n];\nreturn feeds.map(f => ({ json: f }));"
+      },
+      "id": "6c1f0d3e-0a51-4c8e-9a5e-0d6c2f1b7a03",
+      "name": "Feeds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {}
+      },
+      "id": "6c1f0d3e-0a51-4c8e-9a5e-0d6c2f1b7a04",
+      "name": "Read feeds",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        480,
+        100
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keep fresh items, the top few per feed, and shape them for vault's inbox.\nconst DEFAULT_MAX_AGE_HOURS = 30;\nconst strip = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n\nconst perFeed = {};\nconst out = [];\n$input.all().forEach((item, i) => {\n  const j = item.json;\n  if (!j.link || j.error) return;               // failed feed or empty entry\n  const feed = $('Feeds').itemMatching(i).json;  // which feed this came from\n  const published = Date.parse(j.isoDate || j.pubDate || '');\n  const cutoff = Date.now() - (feed.maxAge || DEFAULT_MAX_AGE_HOURS) * 3600 * 1000;\n  if (published && published < cutoff) return;\n  if (/^sponsor\\b/i.test(j.title || '')) return;\n  perFeed[feed.name] = (perFeed[feed.name] || 0) + 1;\n  if (perFeed[feed.name] > feed.take) return;\n\n  const tags = [...feed.tags];\n  const sub = (j.link.match(/reddit\\.com\\/r\\/([^/]+)/) || [])[1];\n  if (sub) tags.push('r/' + sub);\n  out.push({\n    url: j.link,\n    title: strip(j.title).slice(0, 300),\n    description: strip(j.contentSnippet || j.content || j.summary).slice(0, 600),\n    source: 'n8n:' + feed.name,\n    tags,\n    meta: { feed: feed.name, published: j.isoDate || j.pubDate || null, author: j.creator || j.author || null },\n  });\n});\nif (!out.length) return [];\nreturn [{ json: { items: out } }];"
+      },
+      "id": "6c1f0d3e-0a51-4c8e-9a5e-0d6c2f1b7a05",
+      "name": "Pick & map",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/api/inbox",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ items: $json.items }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "6c1f0d3e-0a51-4c8e-9a5e-0d6c2f1b7a06",
+      "name": "Send to vault inbox",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Twice a day": {
+      "main": [
+        [
+          {
+            "node": "Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run by hand": {
+      "main": [
+        [
+          {
+            "node": "Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Feeds": {
+      "main": [
+        [
+          {
+            "node": "Read feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read feeds": {
+      "main": [
+        [
+          {
+            "node": "Pick & map",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick & map": {
+      "main": [
+        [
+          {
+            "node": "Send to vault inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Lagos"
+  },
+  "pinData": {}
+}

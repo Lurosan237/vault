@@ -151,7 +151,9 @@ vault serve                             # http://127.0.0.1:8765
 - `GET /api/inbox?status=new|analyzed|decided`, `GET /api/inbox/{id}`, `POST /api/inbox/{id}/decision` (`{"decision": "recreate|build_new|skip", "note": "..."}`)
 - `GET /api/briefings/latest`, `GET /api/health`
 
-Localhost only by default. Set `VAULT_API_TOKEN` to require an `X-Vault-Token` header. n8n setup lives in [`n8n/`](n8n/).
+Localhost only by default. Set `VAULT_API_TOKEN` to require an `X-Vault-Token` header.
+
+A ready-made n8n workflow, **vault — collector**, pulls Reddit, Show HN, Lobsters, newsletters, YouTube channels and Product Hunt into the inbox twice a day. Setup, start/stop and how to add feeds: [n8n/README.md](n8n/README.md).
 
 ### Voice + active learning
 

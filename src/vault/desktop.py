@@ -143,12 +143,15 @@ def main() -> None:
         except requests.RequestException:
             up = False
         if up:
+            log.info("n8n already up, opening editor")
             webbrowser.open(url)
             return
         starter = ROOT / "n8n" / "start-n8n-hidden.vbs"
         if not starter.exists():
+            log.error("n8n starter missing: %s", starter)
             icon.notify("n8n starter not found in the n8n folder.", "vault")
             return
+        log.info("starting n8n via %s", starter)
         subprocess.Popen(["wscript.exe", str(starter)], close_fds=True)
         icon.notify("Starting n8n — it takes a few minutes the first time.", "vault")
 

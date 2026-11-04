@@ -27,7 +27,7 @@ Work in `D:\vault_phase5_v2`. Use the project's own executable:
 
 1. **Fetch new finds.** Run `vault scrape`. Dedup is built in, so re-running is cheap. If a
    source errors, note it for the report and carry on.
-2. **Export the queue.** Run `vault review pending --limit 40 --out data\review\pending-YYYY-MM-DD.json`
+2. **Export the queue.** Run `vault review pending --limit 60 --out data\review\pending-YYYY-MM-DD.json`
    (create `data\review` if it doesn't exist), then read that file. If `items` is empty, stop
    and report "inbox empty, nothing to review".
 3. **Read each item.** Open each URL with your web fetch tool:
