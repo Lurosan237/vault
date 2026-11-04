@@ -103,6 +103,39 @@ Sources are configurable in `config.yaml`. Defaults:
 - `hackernews` — HN front-page stories with score ≥ 50 from the last 7 days
 - `devto` — top articles in your tag list
 
+New finds go to the **inbox**, not straight into your projects.
+
+### Inbox, review, briefing
+
+Everything found — scrapers, n8n, Telegram links, `vault inbox add` — lands in the inbox. A reviewer (a Claude scheduled task, or any LLM) reads each item and writes an analysis: what it is, why it matters to you, relevance 0-10, size, how you'd recreate it, and a new idea it inspires, plus a briefing that groups the batch into themes. Then you decide.
+
+```bash
+vault inbox list                        # newest, analysed ones by relevance
+vault inbox show 12                     # one item with its analysis
+vault inbox add https://... --title "..."
+vault inbox decide 12 recreate          # → backlog project "Recreate: ..."
+vault inbox decide 12 build_new --note "but for my vault"
+vault inbox decide 12 skip --note "seen 10 of these"
+
+vault review pending --out pending.json # JSON for the reviewer: items, interests, past decisions, format
+vault review submit analyses.json       # store the reviewer's analyses + briefing
+vault briefing                          # show the latest briefing
+```
+
+Your decisions (and notes) are included in the next `review pending`, so the reviewer learns what you actually pick.
+
+### Local API (for n8n)
+
+```bash
+vault serve                             # http://127.0.0.1:8765
+```
+
+- `POST /api/inbox` — one item, a list, or `{"items": [...]}`. Each item: `url` (required), `title`, `description`, `source` (default `n8n`), `tags` (list or `"a, b"`), `meta` (object). Returns `added`, `duplicates`, `errors`.
+- `GET /api/inbox?status=new|analyzed|decided`, `GET /api/inbox/{id}`, `POST /api/inbox/{id}/decision` (`{"decision": "recreate|build_new|skip", "note": "..."}`)
+- `GET /api/briefings/latest`, `GET /api/health`
+
+Localhost only by default. Set `VAULT_API_TOKEN` to require an `X-Vault-Token` header. n8n setup lives in [`n8n/`](n8n/).
+
 ### Voice + active learning
 
 ```bash
@@ -255,7 +288,7 @@ vault config path                       # path to config.yaml
 
 ## How scraping + interest filtering works
 
-Each `Candidate` from a source gets a score = count of your interest topics that appear in its title/description/tags. Blocklist keywords subtract 10. Candidates with score < your `min_interest_match` are dropped. The top `max_candidates_per_week` (default 10) are inserted as `candidate` status. You then review and promote the keepers.
+Each `Candidate` from a source gets a score = count of your interest topics that appear in its title/description/tags. Blocklist keywords subtract 10 (blocked items are dropped). Candidates with score < your `min_interest_match` (default 0) are dropped. URLs already in the inbox or your projects are skipped (tracking params, fragments and trailing slashes are ignored). Up to `max_candidates_per_week` (default 25) go to the inbox, best score first but taken in turns across sources so one source can't crowd out the rest. The keyword score is only a pre-sort — the review step does the real judging.
 
 ## File layout
 

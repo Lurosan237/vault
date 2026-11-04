@@ -64,14 +64,65 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
     new_inserted INTEGER NOT NULL DEFAULT 0,
     error TEXT
 );
+
+-- Inbox: every find (scrapers, n8n, telegram, manual) lands here first.
+-- A reviewer (Claude scheduled task or a configured LLM) analyses it, then
+-- you decide: recreate it, build something new from it, or skip.
+CREATE TABLE IF NOT EXISTS inbox_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    source TEXT NOT NULL DEFAULT 'manual',
+    tags TEXT NOT NULL DEFAULT '[]',          -- JSON array
+    meta TEXT NOT NULL DEFAULT '{}',          -- JSON object: stars, points, author...
+    prefilter_score INTEGER,                  -- keyword match against interests
+    status TEXT NOT NULL DEFAULT 'new',       -- new | analyzed | decided
+    decision TEXT,                            -- recreate | build_new | skip
+    decision_note TEXT,
+    project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    analyzed_at TEXT,
+    decided_at TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_url ON inbox_items(url);
+CREATE INDEX IF NOT EXISTS idx_inbox_status ON inbox_items(status);
+
+CREATE TABLE IF NOT EXISTS briefings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',         -- markdown
+    themes TEXT NOT NULL DEFAULT '[]',        -- JSON: [{name, note, item_ids}]
+    analyst TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- One analysis per item; a re-review replaces it.
+CREATE TABLE IF NOT EXISTS analyses (
+    item_id INTEGER PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
+    relevance INTEGER NOT NULL,               -- 0-10
+    summary TEXT NOT NULL,
+    why_it_matters TEXT NOT NULL DEFAULT '',
+    size TEXT,                                -- weekend | month | long_haul
+    recreate_idea TEXT NOT NULL DEFAULT '',
+    new_idea TEXT NOT NULL DEFAULT '',
+    analyst TEXT NOT NULL,
+    briefing_id INTEGER REFERENCES briefings(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
-def connect(db_path: str | Path) -> sqlite3.Connection:
-    """Open a connection with our standard pragmas."""
+def connect(db_path: str | Path, *, check_same_thread: bool = True) -> sqlite3.Connection:
+    """Open a connection with our standard pragmas.
+
+    The API passes check_same_thread=False: FastAPI may open the connection in
+    one worker thread and use it in another (still one request at a time).
+    """
     p = Path(db_path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(p)
+    conn = sqlite3.connect(p, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")

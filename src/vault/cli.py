@@ -12,10 +12,11 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.panel import Panel
 from rich.table import Table
 
 from vault import db as dbmod
-from vault import models
+from vault import inbox, models
 from vault.config import Config, load_config, save_config
 from vault.llm_backend import BACKENDS, OllamaBackend
 from vault.linkedin_auth import clear_cookies, has_cookies, load_cookies, parse_cookie_export, save_cookies
@@ -338,22 +339,236 @@ def _mix_recommendation(counts: dict[str, int]) -> None:
 @click.option("--dry-run", is_flag=True, help="Show what would be added, don't insert.")
 @click.pass_context
 def scrape(ctx: click.Context, dry_run: bool):
-    """Run the weekly scrape now."""
+    """Run the scrape now. New finds land in the inbox."""
     cfg: Config = ctx.obj["config"]
     conn = _get_conn(ctx)
     if dry_run:
         console.print("[dim]dry-run — will not insert[/dim]")
     console.print("running sources...")
-    summary = run_weekly_scrape(conn, cfg)
+    summary = run_weekly_scrape(conn, cfg, dry_run=dry_run)
     console.print(
         f"\n[bold]done[/bold]  found={summary.candidates_found}  "
         f"new={summary.new_inserted}  dup={summary.duplicates_skipped}  "
-        f"blocked={summary.blocked}"
+        f"blocked={summary.blocked}  below_threshold={summary.below_threshold}"
     )
     for src, n in summary.by_source.items():
-        console.print(f"  • {src}: {n} candidates")
-    if summary.new_inserted:
-        console.print("\nrun [bold]vault list --status candidate[/bold] to review them.")
+        console.print(f"  • {src}: {n} fetched")
+    for src, err in summary.errors.items():
+        console.print(f"  [red]! {src}: {err}[/red]")
+    if dry_run:
+        for score, c in summary.preview:
+            console.print(f"  [cyan]{score:>2}[/cyan]  [{c.source}] {c.title[:80]}")
+    elif summary.new_inserted:
+        console.print("\nrun [bold]vault inbox list[/bold] to see them.")
+
+
+# ---------- inbox ------------------------------------------------------------
+
+def _print_item(it: inbox.InboxItem, detailed: bool = False) -> None:
+    a = it.analysis
+    rel = f"{a['relevance']:>2}/10" if a else "  -  "
+    if not detailed:
+        mark = {"recreate": "↻", "build_new": "✦", "skip": "·"}.get(it.decision or "", " ")
+        console.print(
+            f"  [cyan]#{it.id:>4}[/cyan] {rel} {mark} {it.status:<9} "
+            f"[dim]{it.source:<16}[/dim] {it.title[:70]}",
+            highlight=False,
+        )
+        return
+    console.print(f"[bold]#{it.id}[/bold]  {it.title}")
+    console.print(f"  url       : {it.url}")
+    console.print(f"  source    : {it.source}   status: {it.status}")
+    if it.tags:
+        console.print(f"  tags      : {', '.join(it.tags)}")
+    if it.description:
+        console.print(f"  desc      : {it.description[:300]}")
+    if a:
+        console.print(
+            f"\n  [bold]relevance {a['relevance']}/10[/bold]  size: {a['size'] or '?'}"
+            f"  [dim](by {a['analyst']})[/dim]"
+        )
+        console.print(f"  [bold]what[/bold]      {a['summary']}")
+        if a["why_it_matters"]:
+            console.print(f"  [bold]why you[/bold]   {a['why_it_matters']}")
+        if a["recreate_idea"]:
+            console.print(f"  [bold]recreate[/bold]  {a['recreate_idea']}")
+        if a["new_idea"]:
+            console.print(f"  [bold]new idea[/bold]  {a['new_idea']}")
+    if it.decision:
+        proj = f" → project #{it.project_id}" if it.project_id else ""
+        console.print(f"\n  decided   : {it.decision}{proj}  {it.decision_note or ''}")
+
+
+@cli.group("inbox")
+def inbox_group():
+    """Everything found by scrapers, n8n and you, waiting for review."""
+
+
+@inbox_group.command("list")
+@click.option("--status", type=click.Choice(inbox.ALL_STATUSES), default=None)
+@click.option("--limit", default=40, show_default=True)
+@click.pass_context
+def inbox_list(ctx: click.Context, status: str | None, limit: int):
+    """List inbox items (analysed ones sorted by relevance)."""
+    conn = _get_conn(ctx)
+    c = inbox.counts(conn)
+    console.print(
+        f"[dim]new {c['new']} · analyzed {c['analyzed']} · decided {c['decided']}[/dim]"
+    )
+    items = inbox.list_items(conn, status=status, limit=limit)
+    if not items:
+        console.print("  (empty)")
+    for it in items:
+        _print_item(it)
+
+
+@inbox_group.command("show")
+@click.argument("item_id", type=int)
+@click.pass_context
+def inbox_show(ctx: click.Context, item_id: int):
+    """Show one item with its analysis."""
+    it = inbox.get_item(_get_conn(ctx), item_id)
+    if it is None:
+        raise click.ClickException(f"no inbox item #{item_id}")
+    _print_item(it, detailed=True)
+
+
+@inbox_group.command("add")
+@click.argument("url")
+@click.option("--title", default="")
+@click.option("--desc", "description", default="")
+@click.option("--tags", default="", help="comma-separated")
+@click.pass_context
+def inbox_add(ctx: click.Context, url: str, title: str, description: str, tags: str):
+    """Drop a link into the inbox by hand."""
+    tag_list = [t.strip().lower() for t in tags.split(",") if t.strip()]
+    item_id, created = inbox.add_item(
+        _get_conn(ctx), url=url, title=title, description=description,
+        source="manual", tags=tag_list,
+    )
+    if created:
+        console.print(f"[green]✓[/green] added inbox #{item_id}")
+    elif item_id == -1:
+        console.print("  already a project, skipped")
+    else:
+        console.print(f"  already in inbox as #{item_id}")
+
+
+@inbox_group.command("decide")
+@click.argument("item_id", type=int)
+@click.argument("decision", type=click.Choice(inbox.ALL_DECISIONS))
+@click.option("--note", default=None, help="why — fed back to future reviews")
+@click.pass_context
+def inbox_decide(ctx: click.Context, item_id: int, decision: str, note: str | None):
+    """recreate / build_new → creates a backlog project; skip → closes it."""
+    try:
+        pid = inbox.decide(_get_conn(ctx), item_id, decision, note)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    msg = f"[green]✓[/green] #{item_id} → {decision}"
+    if pid:
+        msg += f"  (project #{pid}, see [bold]vault show {pid}[/bold])"
+    console.print(msg)
+
+
+# ---------- review (the contract the Claude scheduled task uses) ------------
+
+def _emit_json(data, out: str | None) -> None:
+    if out:
+        Path(out).write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        console.print(f"[green]✓[/green] wrote {out}", highlight=False)
+    else:
+        # ASCII-escaped so it survives any Windows console code page.
+        click.echo(json.dumps(data, indent=2, ensure_ascii=True))
+
+
+@cli.group()
+def review():
+    """Hand inbox items to a reviewer and take its analyses back."""
+
+
+@review.command("pending")
+@click.option("--limit", default=40, show_default=True)
+@click.option("--include-analyzed", is_flag=True, help="re-review already analysed items too")
+@click.option("--out", default=None, type=click.Path(), help="write JSON here (UTF-8)")
+@click.pass_context
+def review_pending(ctx: click.Context, limit: int, include_analyzed: bool, out: str | None):
+    """Items waiting for review, plus your interests and past decisions, as JSON."""
+    cfg: Config = ctx.obj["config"]
+    payload = inbox.review_payload(
+        _get_conn(ctx), cfg.interests.topics, limit=limit, include_analyzed=include_analyzed
+    )
+    _emit_json(payload, out)
+
+
+@review.command("submit")
+@click.argument("path", type=click.Path(allow_dash=True))
+@click.pass_context
+def review_submit(ctx: click.Context, path: str):
+    """Store analyses from a JSON file (or - for stdin)."""
+    raw = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8-sig")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise click.ClickException(f"not valid JSON: {e}") from e
+    res = inbox.submit_review(_get_conn(ctx), payload)
+    console.print(f"[green]✓[/green] analysed {res.analyzed} item(s)", highlight=False)
+    if res.briefing_id:
+        console.print(f"  briefing #{res.briefing_id} saved — [bold]vault briefing[/bold]")
+    for e in res.errors:
+        console.print(f"  [yellow]! {e}[/yellow]", highlight=False)
+    if res.errors and not res.analyzed:
+        sys.exit(1)
+
+
+@cli.command()
+@click.option("--id", "briefing_id", type=int, default=None, help="default: latest")
+@click.pass_context
+def briefing(ctx: click.Context, briefing_id: int | None):
+    """Show the latest review briefing."""
+    conn = _get_conn(ctx)
+    b = inbox.get_briefing(conn, briefing_id)
+    if b is None:
+        console.print("no briefings yet — run a review first")
+        return
+    console.print(
+        f"[bold]{b['title']}[/bold]  [dim]#{b['id']} · {b['created_at']} · {b['analyst']}[/dim]\n"
+    )
+    if b["summary"]:
+        console.print(b["summary"] + "\n")
+    for t in b["themes"]:
+        ids = ", ".join(f"#{i}" for i in t.get("item_ids", []))
+        console.print(f"  [bold]{t.get('name', '')}[/bold] — {t.get('note', '')} [dim]{ids}[/dim]")
+    if b["themes"]:
+        console.print("")
+    for d in b["items"]:
+        _print_item(inbox.get_item(conn, d["id"]))  # type: ignore[arg-type]
+
+
+# ---------- local API --------------------------------------------------------
+
+@cli.command()
+@click.option("--host", default=None, help="default: api.host from config (127.0.0.1)")
+@click.option("--port", default=None, type=int, help="default: api.port from config (8765)")
+@click.pass_context
+def serve(ctx: click.Context, host: str | None, port: int | None):
+    """Run the local API (n8n posts finds to /api/inbox)."""
+    import os
+
+    import uvicorn
+
+    from vault.api import create_app
+
+    cfg: Config = ctx.obj["config"]
+    host = host or cfg.api.host
+    port = port or cfg.api.port
+    token_set = bool(os.environ.get(cfg.api.token_env))
+    console.print(
+        f"vault API on http://{host}:{port}  "
+        f"(token {'required' if token_set else 'not set'}; db {cfg.database})",
+        highlight=False,
+    )
+    uvicorn.run(create_app(cfg), host=host, port=port, log_level="info")
 
 
 # ---------- LinkedIn drafts (placeholder for voice) -------------------------

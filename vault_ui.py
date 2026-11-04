@@ -29,6 +29,7 @@ if _src.exists():
     sys.path.insert(0, str(_src))
 
 from vault import db as dbmod
+from vault import inbox
 from vault import models as m
 from vault.config import load_config, save_config
 from vault.backend_catalog import BACKEND_PROFILES
@@ -638,7 +639,7 @@ def page_scrape(username: str):
 
     st.markdown(
         "Runs the scraper across **GitHub Trending**, **Hacker News**, and **Dev.to**. "
-        "Candidates are scored against your interests and added to your project list."
+        "New finds land in the inbox, where the review step analyses them for you."
     )
 
     col_int, col_src = st.columns([1, 2])
@@ -661,7 +662,7 @@ def page_scrape(username: str):
         with st.spinner("Scraping (30–60s)..."):
             try:
                 summary = run_weekly_scrape(conn, cfg)
-                st.success(f"Done! {summary.candidates_found} found, {summary.new_inserted} new inserted.")
+                st.success(f"Done! {summary.candidates_found} found, {summary.new_inserted} new in the inbox.")
                 st.json({
                     "candidates_found": summary.candidates_found,
                     "new_inserted": summary.new_inserted,
@@ -673,21 +674,33 @@ def page_scrape(username: str):
                 st.error(f"Failed: {e}")
 
     st.divider()
-    candidates = m.list_projects(conn, status=m.STATUS_CANDIDATE)
-    if candidates:
-        st.subheader(f"Candidates ({len(candidates)})")
-        for p in candidates[:15]:
-            cols = st.columns([4, 1, 1])
-            cols[0].markdown(f"**{p.title}**  `[{p.source}]`  interest={p.interest}/10")
-            if cols[1].button("✅ Promote", key=f"spromo_{p.id}"):
-                m.update_status(conn, p.id, m.STATUS_ACTIVE, touch_promoted=True)
-                st.rerun()
-            if cols[2].button("❌ Dismiss", key=f"sdismiss_{p.id}"):
-                conn.execute("DELETE FROM projects WHERE id = ?", (p.id,))
-                conn.commit()
-                st.rerun()
-    else:
-        st.info("No candidates. Run a scrape or add projects manually.")
+    c = inbox.counts(conn)
+    st.subheader(f"Inbox — {c['new']} new · {c['analyzed']} analyzed · {c['decided']} decided")
+    items = [i for i in inbox.list_items(conn, limit=60) if i.status != inbox.STATUS_DECIDED]
+    if not items:
+        st.info("Inbox is empty. Run a scrape, or send finds from n8n / Telegram.")
+    for it in items[:30]:
+        a = it.analysis
+        head = f"**{it.title}**  `[{it.source}]`"
+        if a:
+            head = f"**{a['relevance']}/10** · " + head
+        st.markdown(head + f"  \n[{it.url}]({it.url})")
+        if a:
+            st.caption(a["summary"])
+            if a["why_it_matters"]:
+                st.caption("Why you: " + a["why_it_matters"])
+        else:
+            st.caption("Waiting for review.")
+        cols = st.columns([1, 1, 1, 3])
+        if cols[0].button("↻ Recreate", key=f"rec_{it.id}"):
+            inbox.decide(conn, it.id, inbox.DECISION_RECREATE)
+            st.rerun()
+        if cols[1].button("✦ Build new", key=f"new_{it.id}"):
+            inbox.decide(conn, it.id, inbox.DECISION_BUILD_NEW)
+            st.rerun()
+        if cols[2].button("Skip", key=f"skip_{it.id}"):
+            inbox.decide(conn, it.id, inbox.DECISION_SKIP)
+            st.rerun()
 
 
 # ---------------------------------------------------------------------------

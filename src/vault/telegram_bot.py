@@ -15,7 +15,7 @@ Commands (all require the chat to be in config.telegram.allowed_chat_ids):
 - /reject <draft_id>     — reject a draft
 
 Non-command messages: any URL in the text is extracted, metadata fetched,
-saved as a candidate project with auto-tags. Great for forwarding articles
+saved to the inbox with auto-tags for the next review. Great for forwarding articles
 or videos from any app.
 """
 
@@ -31,7 +31,8 @@ from typing import Optional
 
 from vault import config as cfgmod
 from vault import db as dbmod
-from vault import models
+from vault import inbox, models
+from vault.post_generator import generate_draft, save_draft
 # scraper is lazy-imported in cmd_scrape (it pulls in requests)
 from vault.voice_analyzer import (
     VoiceProfile,
@@ -201,24 +202,19 @@ def auto_tags(info: LinkInfo) -> list[str]:
 # Save link as candidate
 # ---------------------------------------------------------------------------
 
-def save_link_as_candidate(conn: sqlite3.Connection, info: LinkInfo) -> int:
-    """Save a LinkInfo as a project candidate. Returns the new project id."""
-    tags = auto_tags(info)
-    p = models.Project(
-        title=info.title[:200],
-        description=info.description[:500],
+def save_link_to_inbox(conn: sqlite3.Connection, info: LinkInfo) -> int:
+    """Save a LinkInfo to the inbox. Returns the inbox item id (the existing one
+    for a duplicate URL)."""
+    item_id, _ = inbox.add_item(
+        conn,
+        url=info.url,
+        title=info.title,
+        description=info.description,
         source="telegram",
-        source_url=info.url,
-        status=models.STATUS_CANDIDATE,
-        size=info.suggested_size,
-        tags=tags,
-        interest=5,
+        tags=auto_tags(info),
+        meta={"suggested_size": info.suggested_size} if info.suggested_size else {},
     )
-    # de-dup by URL
-    existing = models.find_by_url(conn, info.url)
-    if existing:
-        return existing.id  # type: ignore[return-value]
-    return models.insert_project(conn, p)
+    return item_id
 
 
 # ---------------------------------------------------------------------------
@@ -427,7 +423,7 @@ def cmd_scrape(conn: sqlite3.Connection, cfg: cfgmod.Config) -> str:
         f"  new:   {summary.new_inserted}\n"
         f"  dup:   {summary.duplicates_skipped}\n"
         f"  blocked: {summary.blocked}\n"
-        f"\n→ /list candidate  to review"
+        f"\n→ new finds are in the inbox for the next review"
     )
 
 
@@ -483,9 +479,10 @@ class VaultBot:
             lines = [f"saved {len(urls)} link(s):"]
             for url in urls:
                 info = fetch_link_metadata(url)
-                pid = save_link_as_candidate(conn, info)
+                item_id = save_link_to_inbox(conn, info)
+                where = "already a project" if item_id == -1 else f"inbox #{item_id}"
                 lines.append(
-                    f"  → #{pid} {info.title[:80]}"
+                    f"  → {where} {info.title[:80]}"
                     + (f"  [{info.suggested_size}]" if info.suggested_size else "")
                 )
             return "\n".join(lines)

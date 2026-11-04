@@ -46,12 +46,12 @@ class LinkedInConfig:
     ollama_model: str = "qwen2.5:7b"
     ollama_cloud_url: str = "https://ollama.com"
     ollama_cloud_model: str = "qwen2.5:7b"
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-2.5-flash"
     groq_model: str = "llama-3.1-8b-instant"
     openrouter_model: str = "meta-llama/llama-3.1-8b-instruct:free"
     together_model: str = "meta-llama/Llama-3.1-8B-Instruct-Turbo"
     mistral_model: str = "mistral-small-latest"
-    anthropic_model: str = "claude-3-5-sonnet-latest"
+    anthropic_model: str = "claude-sonnet-5-5"
     openai_model: str = "gpt-4o-mini"
 
     # Active learning — approved drafts become new voice samples
@@ -82,9 +82,19 @@ class TelegramConfig:
 
 @dataclass
 class ScrapingConfig:
-    max_candidates_per_week: int = 10
-    min_interest_match: int = 1
+    # New inbox items per scrape run. The keyword match is only a pre-sort now;
+    # the review step does the real judging, so the threshold defaults to 0.
+    max_candidates_per_week: int = 25
+    min_interest_match: int = 0
     sources: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class ApiConfig:
+    """Local HTTP API (`vault serve`) that n8n and the desktop app talk to."""
+    host: str = "127.0.0.1"
+    port: int = 8765
+    token_env: str = "VAULT_API_TOKEN"  # if that env var is set, require X-Vault-Token
 
 
 @dataclass
@@ -94,6 +104,7 @@ class Config:
     scraping: ScrapingConfig = field(default_factory=ScrapingConfig)
     linkedin: LinkedInConfig = field(default_factory=LinkedInConfig)
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
+    api: ApiConfig = field(default_factory=ApiConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Config":
@@ -101,6 +112,7 @@ class Config:
         scraping_data = data.get("scraping", {})
         linkedin_data = data.get("linkedin", {})
         telegram_data = data.get("telegram", {})
+        api_data = data.get("api", {})
 
         return cls(
             database=data.get("database", "data/vault.db"),
@@ -109,8 +121,8 @@ class Config:
                 blocklist=[t.lower() for t in interests_data.get("blocklist", [])],
             ),
             scraping=ScrapingConfig(
-                max_candidates_per_week=scraping_data.get("max_candidates_per_week", 10),
-                min_interest_match=scraping_data.get("min_interest_match", 1),
+                max_candidates_per_week=scraping_data.get("max_candidates_per_week", 25),
+                min_interest_match=scraping_data.get("min_interest_match", 0),
                 sources=scraping_data.get("sources", {}),
             ),
             linkedin=LinkedInConfig(
@@ -124,7 +136,7 @@ class Config:
                 ollama_model=linkedin_data.get("ollama_model", "qwen2.5:7b"),
                 ollama_cloud_url=linkedin_data.get("ollama_cloud_url", "https://ollama.com"),
                 ollama_cloud_model=linkedin_data.get("ollama_cloud_model", "qwen2.5:7b"),
-                gemini_model=linkedin_data.get("gemini_model", "gemini-2.0-flash"),
+                gemini_model=linkedin_data.get("gemini_model", "gemini-2.5-flash"),
                 groq_model=linkedin_data.get("groq_model", "llama-3.1-8b-instant"),
                 openrouter_model=linkedin_data.get(
                     "openrouter_model", "meta-llama/llama-3.1-8b-instruct:free"
@@ -133,7 +145,7 @@ class Config:
                     "together_model", "meta-llama/Llama-3.1-8B-Instruct-Turbo"
                 ),
                 mistral_model=linkedin_data.get("mistral_model", "mistral-small-latest"),
-                anthropic_model=linkedin_data.get("anthropic_model", "claude-3-5-sonnet-latest"),
+                anthropic_model=linkedin_data.get("anthropic_model", "claude-sonnet-5-5"),
                 openai_model=linkedin_data.get("openai_model", "gpt-4o-mini"),
                 learn_from_approvals=linkedin_data.get("learn_from_approvals", True),
                 min_voice_score_to_learn=linkedin_data.get("min_voice_score_to_learn", 0.0),
@@ -150,6 +162,11 @@ class Config:
                 enabled=telegram_data.get("enabled", False),
                 token_env=telegram_data.get("token_env", "TELEGRAM_BOT_TOKEN"),
                 allowed_chat_ids=telegram_data.get("allowed_chat_ids", []),
+            ),
+            api=ApiConfig(
+                host=api_data.get("host", "127.0.0.1"),
+                port=int(api_data.get("port", 8765)),
+                token_env=api_data.get("token_env", "VAULT_API_TOKEN"),
             ),
         )
 
@@ -211,6 +228,11 @@ def save_config(cfg: Config, path: str | Path = DEFAULT_CONFIG_PATH) -> None:
             "enabled": cfg.telegram.enabled,
             "token_env": cfg.telegram.token_env,
             "allowed_chat_ids": cfg.telegram.allowed_chat_ids,
+        },
+        "api": {
+            "host": cfg.api.host,
+            "port": cfg.api.port,
+            "token_env": cfg.api.token_env,
         },
     }
     with p.open("w") as f:

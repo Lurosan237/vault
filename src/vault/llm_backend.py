@@ -180,7 +180,7 @@ class AnthropicBackend(LLMBackend):
 
     name = "anthropic"
 
-    def __init__(self, model: str = "claude-3-5-sonnet-latest", api_key: Optional[str] = None, profile: Optional[VoiceProfile] = None):
+    def __init__(self, model: str = "claude-sonnet-5-5", api_key: Optional[str] = None, profile: Optional[VoiceProfile] = None):
         self.model = model
         self.profile = profile  # accepted for interface compat; unused
         self._anthropic = _try_import("anthropic")
@@ -425,7 +425,7 @@ class GeminiBackend(LLMBackend):
 
     Get a key: https://aistudio.google.com/apikey
     Set env: GEMINI_API_KEY=...
-    Recommended model: gemini-2.0-flash (fast, very capable, free)
+    Recommended model: gemini-2.5-flash (fast, very capable, free)
 
     Uses the `google-genai` package (the modern replacement for the deprecated
     `google-generativeai`). Install with: pip install google-genai
@@ -433,7 +433,7 @@ class GeminiBackend(LLMBackend):
 
     name = "gemini"
 
-    def __init__(self, model: str = "gemini-2.0-flash", api_key: Optional[str] = None, profile=None):
+    def __init__(self, model: str = "gemini-2.5-flash", api_key: Optional[str] = None, profile=None):
         import os
         self.model = model
         self.profile = profile

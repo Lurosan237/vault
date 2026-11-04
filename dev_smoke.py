@@ -69,7 +69,7 @@ from vault.telegram_bot import (
     cmd_status,
     extract_urls,
     fetch_link_metadata,
-    save_link_as_candidate,
+    save_link_to_inbox,
 )
 from vault.voice_analyzer import analyze_posts, load_samples_from_db
 from vault.voice_learner import (
@@ -98,7 +98,9 @@ def main() -> int:
     print("vault dev smoke test")
     print("=" * 60)
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # ignore_cleanup_errors: on Windows, SQLite WAL files can still be locked
+    # when the temp dir is removed.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         db_path = Path(tmp) / "test.db"
 
         # 1. Init schema
@@ -701,25 +703,25 @@ def main() -> int:
             assert "tweet" in tags3
             print(f"  ✓ x.com AI tweet → {tags3}")
 
-            # 43. telegram bot — save link as candidate
-            print("\n[43] save_link_as_candidate inserts a project...")
+            # 43. telegram bot — save link to the inbox
+            print("\n[43] save_link_to_inbox inserts an inbox item...")
             info4 = LinkInfo(
                 url="https://github.com/test/telegram-saved",
                 title="A test repo for the bot",
                 description="testing the telegram bot",
                 suggested_size="weekend",
             )
-            pid4 = save_link_as_candidate(conn, info4)
-            assert pid4
-            row = conn.execute("SELECT * FROM projects WHERE id = ?", (pid4,)).fetchone()
+            pid4 = save_link_to_inbox(conn, info4)
+            assert pid4 > 0
+            row = conn.execute("SELECT * FROM inbox_items WHERE id = ?", (pid4,)).fetchone()
             assert row["source"] == "telegram"
-            assert row["source_url"] == info4.url
-            assert row["size"] == "weekend"
-            assert row["status"] == models.STATUS_CANDIDATE
-            print(f"  ✓ saved candidate #{pid4} (source=telegram, size=weekend)")
+            assert row["url"] == info4.url
+            assert '"suggested_size": "weekend"' in row["meta"]
+            assert row["status"] == "new"
+            print(f"  ✓ saved inbox item #{pid4} (source=telegram, size hint=weekend)")
 
             # de-dup: same URL again
-            pid4b = save_link_as_candidate(conn, info4)
+            pid4b = save_link_to_inbox(conn, info4)
             assert pid4b == pid4, "should return existing id, not insert duplicate"
             print(f"  ✓ de-dup: same URL returns existing #{pid4b}")
 
@@ -774,20 +776,20 @@ def main() -> int:
             assert "not authorized" in r.lower()
             print(f"  ✓ unauthorized chat → 'not authorized'")
 
-            # 45. telegram bot — URL message becomes candidate
-            print("\n[45] telegram bot saves URLs as candidates...")
+            # 45. telegram bot — URL message lands in the inbox
+            print("\n[45] telegram bot saves URLs to the inbox...")
             before_urls = conn.execute(
-                "SELECT COUNT(*) FROM projects WHERE source = 'telegram'"
+                "SELECT COUNT(*) FROM inbox_items WHERE source = 'telegram'"
             ).fetchone()[0]
             # use a fake URL — the bot will try to fetch it; with no network, the
             # title falls back to the URL itself but the candidate still gets saved
             r = bot.handle_message(12345, "https://example.com/some-article")
             assert "saved" in r.lower()
             after_urls = conn.execute(
-                "SELECT COUNT(*) FROM projects WHERE source = 'telegram'"
+                "SELECT COUNT(*) FROM inbox_items WHERE source = 'telegram'"
             ).fetchone()[0]
             assert after_urls == before_urls + 1
-            print(f"  ✓ URL message → candidate count {before_urls} → {after_urls}")
+            print(f"  ✓ URL message → inbox count {before_urls} → {after_urls}")
             print(f"  ✓ reply: {r[:80]!r}…")
 
             # 46. telegram bot — /approve and /reject via the bot
@@ -806,6 +808,131 @@ def main() -> int:
             assert "rejected" in r.lower()
             assert "too corporate" in r.lower()
             print(f"  ✓ /reject {new_did2} → {r[:80]!r}…")
+
+            # 47. inbox — add, normalize, dedup
+            print("\n[47] inbox add + url normalization + dedup...")
+            from vault import inbox as ib
+            assert ib.normalize_url("HTTPS://GitHub.com/a/b/?utm_source=x&q=1#readme") == "https://github.com/a/b?q=1"
+            iid, created = ib.add_item(conn, url="https://github.com/acme/agent-kit/", title="acme/agent-kit",
+                                       description="an agent toolkit", source="n8n", tags=["ai"])
+            assert created
+            iid2, created2 = ib.add_item(conn, url="https://github.com/acme/agent-kit?utm_campaign=z", title="dup")
+            assert (iid2, created2) == (iid, False), "tracking params / trailing slash should dedup"
+            pid_known = models.insert_project(conn, models.Project(title="known", source_url="https://known.dev/x"))
+            assert ib.add_item(conn, url="https://known.dev/x")[0] == -1, "existing project URLs are skipped"
+            iid3, _ = ib.add_item(conn, url="https://example.com/post", title="a post", source="hackernews")
+            print(f"  ✓ inbox #{iid} added, dup + known-project URLs skipped")
+
+            # 48. review payload + submit
+            print("\n[48] review pending → submit → briefing...")
+            payload = ib.review_payload(conn, ["ai", "agents"], limit=10)
+            ids = {i["id"] for i in payload["items"]}
+            assert {iid, iid3} <= ids and payload["format_version"] == ib.REVIEW_FORMAT_VERSION
+            res = ib.submit_review(conn, {
+                "format_version": ib.REVIEW_FORMAT_VERSION,
+                "analyst": "test",
+                "briefing": {"title": "Agents everywhere", "summary": "two finds",
+                             "themes": [{"name": "agents", "note": "n", "item_ids": [iid]}]},
+                "items": [
+                    {"id": iid, "relevance": 9, "summary": "toolkit for agents",
+                     "why_it_matters": "you build agents", "size": "Long-Haul",
+                     "recreate_idea": "rebuild the core loop", "new_idea": "agent for your vault"},
+                    {"id": iid3, "relevance": "2", "summary": "meh"},
+                    {"id": 99999, "relevance": 5, "summary": "ghost"},
+                    {"id": iid3},
+                ],
+            })
+            assert res.analyzed == 2 and res.briefing_id, res
+            assert len(res.errors) == 2, res.errors
+            it = ib.get_item(conn, iid)
+            assert it.status == ib.STATUS_ANALYZED and it.analysis["relevance"] == 9
+            assert it.analysis["size"] == "long_haul"
+            b = ib.get_briefing(conn)
+            assert b["title"] == "Agents everywhere" and b["items"][0]["id"] == iid, "sorted by relevance"
+            bad = ib.submit_review(conn, {"format_version": 999, "items": []})
+            assert bad.analyzed == 0 and "format_version" in bad.errors[0]
+            print(f"  ✓ 2 analysed, 2 bad entries reported, briefing #{res.briefing_id} sorted by relevance")
+
+            # 49. decisions
+            print("\n[49] decide recreate / skip...")
+            proj_id = ib.decide(conn, iid, ib.DECISION_RECREATE, note="love it")
+            proj = models.get_project(conn, proj_id)
+            assert proj.title.startswith("Recreate:") and proj.size == "long_haul" and proj.interest == 9
+            assert "rebuild the core loop" in proj.description and "love it" in proj.notes
+            assert ib.decide(conn, iid3, ib.DECISION_SKIP) is None
+            assert ib.get_item(conn, iid3).decision == "skip"
+            recent = ib.review_payload(conn, [], limit=10)["recent_decisions"]
+            assert {r["decision"] for r in recent} == {"recreate", "skip"}
+            queued = {i["id"] for i in ib.review_payload(conn, [], limit=50)["items"]}
+            assert not queued & {iid, iid3}, "decided items leave the queue"
+            print(f"  ✓ recreate → backlog project #{proj_id}; skip closes; decisions fed to next review")
+
+            # 50. scraper → inbox (offline, fake source)
+            print("\n[50] scrape run lands in the inbox...")
+            if _HAS_CONFIG:
+                from vault.scraper import orchestrator
+                from vault.scraper.base import Candidate, Source
+
+                class FakeSource(Source):
+                    name = "fake"
+                    def __init__(self, **kw):
+                        pass
+                    def fetch(self):
+                        yield Candidate("rust cli thing", "a cli in rust", "https://x.dev/1", "fake", ["rust"])
+                        yield Candidate("crypto coin", "web3", "https://x.dev/2", "fake")
+                        yield Candidate("again", "", "https://x.dev/1/", "fake")
+
+                orchestrator.SOURCE_REGISTRY["fake"] = FakeSource
+                scfg = Config()
+                scfg.interests.topics = ["rust", "cli"]
+                scfg.interests.blocklist = ["crypto"]
+                scfg.scraping.sources = {"fake": {"enabled": True}}
+                dry = orchestrator.run_weekly_scrape(conn, scfg, dry_run=True)
+                assert dry.new_inserted == 0 and len(dry.preview) == 1
+                summ = orchestrator.run_weekly_scrape(conn, scfg)
+                assert (summ.new_inserted, summ.blocked, summ.duplicates_skipped) == (1, 1, 1), summ
+                run = conn.execute("SELECT * FROM scrape_runs WHERE source='fake' ORDER BY id DESC").fetchone()
+                assert run["new_inserted"] == 1, "scrape run audit records inserts now"
+                del orchestrator.SOURCE_REGISTRY["fake"]
+                print("  ✓ dry-run inserts nothing; real run: 1 new, 1 blocked, 1 dup; audit row correct")
+
+            # 51. local API
+            print("\n[51] local API (POST /api/inbox etc.)...")
+            if _HAS_CONFIG:
+                import os
+                from fastapi.testclient import TestClient
+                from vault.api import create_app
+
+                acfg = Config(database=str(db_path))
+                acfg.interests.topics = ["ai"]
+                acfg.interests.blocklist = ["nft"]
+                client = TestClient(create_app(acfg))
+                assert client.get("/api/health").json()["ok"] is True
+                r = client.post("/api/inbox", json={"url": "https://n8n.example/a", "title": "AI thing",
+                                                    "tags": "AI, Tools"}).json()
+                assert len(r["added"]) == 1, r
+                new_id = r["added"][0]["id"]
+                assert ib.get_item(conn, new_id).tags == ["ai", "tools"]
+                r = client.post("/api/inbox", json={"items": [
+                    {"url": "https://n8n.example/a"}, {"url": "https://n8n.example/b", "title": "nft drop"},
+                    {"url": "https://n8n.example/c", "source": "n8n:rss"}]}).json()
+                assert len(r["added"]) == 1 and len(r["duplicates"]) == 1 and len(r["errors"]) == 1, r
+                r = client.post("/api/inbox", json=[{"url": "https://n8n.example/d"}]).json()
+                assert len(r["added"]) == 1
+                lst = client.get("/api/inbox", params={"status": "new"}).json()
+                assert any(i["id"] == new_id for i in lst["items"])
+                d = client.post(f"/api/inbox/{new_id}/decision", json={"decision": "build_new"}).json()
+                assert d["project_id"]
+                assert client.post(f"/api/inbox/{new_id}/decision", json={"decision": "nope"}).status_code == 400
+                assert client.get("/api/briefings/latest").json()["title"] == "Agents everywhere"
+                os.environ["VAULT_TEST_TOKEN"] = "s3cret"
+                acfg.api.token_env = "VAULT_TEST_TOKEN"
+                tclient = TestClient(create_app(acfg))
+                assert tclient.get("/api/inbox").status_code == 401
+                assert tclient.get("/api/inbox", headers={"X-Vault-Token": "s3cret"}).status_code == 200
+                assert tclient.get("/api/health").status_code == 200, "health stays open"
+                del os.environ["VAULT_TEST_TOKEN"]
+                print("  ✓ single / list / batch posts, dedup, blocklist, decisions, briefing, token auth")
 
     print("\n" + "=" * 60)
     print("ALL TESTS PASSED ✓")
