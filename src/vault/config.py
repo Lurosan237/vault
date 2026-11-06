@@ -84,9 +84,18 @@ class TelegramConfig:
 class ScrapingConfig:
     # New inbox items per scrape run. The keyword match is only a pre-sort now;
     # the review step does the real judging, so the threshold defaults to 0.
-    max_candidates_per_week: int = 25
+    max_candidates_per_week: int = 40
     min_interest_match: int = 0
     sources: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class InboxConfig:
+    """Housekeeping so undecided finds don't pile up. Expiry isn't a decision."""
+    low_relevance: int = 3
+    expire_low_after_days: int = 3
+    expire_after_days: int = 21
+    attention_min_relevance: int = 4
 
 
 @dataclass
@@ -106,6 +115,7 @@ class Config:
     linkedin: LinkedInConfig = field(default_factory=LinkedInConfig)
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
+    inbox: InboxConfig = field(default_factory=InboxConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Config":
@@ -114,6 +124,7 @@ class Config:
         linkedin_data = data.get("linkedin", {})
         telegram_data = data.get("telegram", {})
         api_data = data.get("api", {})
+        inbox_data = data.get("inbox", {})
 
         return cls(
             database=data.get("database", "data/vault.db"),
@@ -122,7 +133,7 @@ class Config:
                 blocklist=[t.lower() for t in interests_data.get("blocklist", [])],
             ),
             scraping=ScrapingConfig(
-                max_candidates_per_week=scraping_data.get("max_candidates_per_week", 25),
+                max_candidates_per_week=scraping_data.get("max_candidates_per_week", 40),
                 min_interest_match=scraping_data.get("min_interest_match", 0),
                 sources=scraping_data.get("sources", {}),
             ),
@@ -169,6 +180,12 @@ class Config:
                 port=int(api_data.get("port", 8765)),
                 token_env=api_data.get("token_env", "VAULT_API_TOKEN"),
                 n8n_url=api_data.get("n8n_url", "http://127.0.0.1:5678"),
+            ),
+            inbox=InboxConfig(
+                low_relevance=int(inbox_data.get("low_relevance", 3)),
+                expire_low_after_days=int(inbox_data.get("expire_low_after_days", 3)),
+                expire_after_days=int(inbox_data.get("expire_after_days", 21)),
+                attention_min_relevance=int(inbox_data.get("attention_min_relevance", 4)),
             ),
         )
 
@@ -236,6 +253,12 @@ def save_config(cfg: Config, path: str | Path = DEFAULT_CONFIG_PATH) -> None:
             "port": cfg.api.port,
             "token_env": cfg.api.token_env,
             "n8n_url": cfg.api.n8n_url,
+        },
+        "inbox": {
+            "low_relevance": cfg.inbox.low_relevance,
+            "expire_low_after_days": cfg.inbox.expire_low_after_days,
+            "expire_after_days": cfg.inbox.expire_after_days,
+            "attention_min_relevance": cfg.inbox.attention_min_relevance,
         },
     }
     with p.open("w") as f:

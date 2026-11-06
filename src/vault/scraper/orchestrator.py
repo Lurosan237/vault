@@ -15,6 +15,7 @@ from vault import inbox, models
 from vault.config import Config
 from vault.scraper.base import Candidate, Source, interest_score
 from vault.scraper.sources.devto import DevTo
+from vault.scraper.sources.feeds import Feeds
 from vault.scraper.sources.github_trending import GitHubTrending
 from vault.scraper.sources.hackernews import HackerNews
 
@@ -22,6 +23,7 @@ SOURCE_REGISTRY: dict[str, type[Source]] = {
     "github_trending": GitHubTrending,
     "hackernews": HackerNews,
     "devto": DevTo,
+    "feeds": Feeds,
 }
 
 
@@ -32,6 +34,7 @@ class RunSummary:
     duplicates_skipped: int = 0
     blocked: int = 0
     below_threshold: int = 0
+    expired: int = 0
     by_source: dict[str, int] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
     # Filled on dry runs: what would have been inserted.
@@ -72,6 +75,7 @@ def run_weekly_scrape(
     blocklist = cfg.interests.blocklist
 
     all_candidates: list[Candidate] = []
+    origin: dict[int, str] = {}  # id(candidate) -> registry source name
     run_ids: dict[str, int] = {}
 
     for source_name, source_cfg in cfg.scraping.sources.items():
@@ -86,7 +90,11 @@ def run_weekly_scrape(
             src = cls(**{k: v for k, v in source_cfg.items() if k != "enabled"})
             candidates = list(src.fetch())
             all_candidates.extend(candidates)
+            origin.update({id(c): source_name for c in candidates})
             summary.by_source[source_name] = len(candidates)
+            # Multi-feed sources report per-feed failures without raising.
+            for sub, err in getattr(src, "errors", {}).items():
+                summary.errors[f"{source_name}:{sub}"] = err
             if run_id is not None:
                 run_ids[source_name] = run_id
         except Exception as e:  # noqa: BLE001
@@ -133,7 +141,11 @@ def run_weekly_scrape(
             )
             if created:
                 summary.new_inserted += 1
-                inserted_by_source[c.source] = inserted_by_source.get(c.source, 0) + 1
+                src_name = origin.get(id(c), c.source)
+                inserted_by_source[src_name] = inserted_by_source.get(src_name, 0) + 1
+
+    if not dry_run:
+        summary.expired = inbox.expire_with_config(conn, cfg)
 
     for source_name, run_id in run_ids.items():
         models.finish_scrape_run(

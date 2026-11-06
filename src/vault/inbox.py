@@ -25,7 +25,10 @@ from vault import models
 STATUS_NEW = "new"
 STATUS_ANALYZED = "analyzed"
 STATUS_DECIDED = "decided"
-ALL_STATUSES = [STATUS_NEW, STATUS_ANALYZED, STATUS_DECIDED]
+# Undecided for too long (see expire_stale). Not a decision: it never feeds
+# back into reviews, and you can still decide an expired item.
+STATUS_EXPIRED = "expired"
+ALL_STATUSES = [STATUS_NEW, STATUS_ANALYZED, STATUS_DECIDED, STATUS_EXPIRED]
 
 DECISION_RECREATE = "recreate"
 DECISION_BUILD_NEW = "build_new"
@@ -233,6 +236,56 @@ def counts(conn: sqlite3.Connection) -> dict[str, int]:
     out = {s: 0 for s in ALL_STATUSES}
     out.update({r["status"]: r["n"] for r in rows})
     return out
+
+
+def attention_count(conn: sqlite3.Connection, min_relevance: int = 4) -> int:
+    """Reviewed, undecided finds worth your time — what the app's badge shows."""
+    return conn.execute(
+        """
+        SELECT COUNT(*) FROM inbox_items i JOIN analyses a ON a.item_id = i.id
+        WHERE i.status = ? AND a.relevance >= ?
+        """,
+        (STATUS_ANALYZED, min_relevance),
+    ).fetchone()[0]
+
+
+def expire_stale(
+    conn: sqlite3.Connection,
+    *,
+    low_relevance: int = 3,
+    expire_low_after_days: int = 3,
+    expire_after_days: int = 21,
+) -> int:
+    """Move undecided finds out of the way: low scorers after a few days,
+    anything after a few weeks. Returns how many expired."""
+    low = conn.execute(
+        f"""
+        UPDATE inbox_items SET status = '{STATUS_EXPIRED}'
+        WHERE status = '{STATUS_ANALYZED}'
+          AND julianday('now') - julianday(analyzed_at) >= ?
+          AND id IN (SELECT item_id FROM analyses WHERE relevance <= ?)
+        """,
+        (expire_low_after_days, low_relevance),
+    ).rowcount
+    old = conn.execute(
+        f"""
+        UPDATE inbox_items SET status = '{STATUS_EXPIRED}'
+        WHERE status IN ('{STATUS_NEW}', '{STATUS_ANALYZED}')
+          AND julianday('now') - julianday(created_at) >= ?
+        """,
+        (expire_after_days,),
+    ).rowcount
+    conn.commit()
+    return low + old
+
+
+def expire_with_config(conn: sqlite3.Connection, cfg) -> int:
+    return expire_stale(
+        conn,
+        low_relevance=cfg.inbox.low_relevance,
+        expire_low_after_days=cfg.inbox.expire_low_after_days,
+        expire_after_days=cfg.inbox.expire_after_days,
+    )
 
 
 # ----- review contract ------------------------------------------------------

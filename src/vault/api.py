@@ -181,6 +181,7 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/api/status", dependencies=auth)
     def status(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        inbox.expire_with_config(conn, cfg)
         proj_rows = conn.execute(
             "SELECT status, COUNT(*) AS n FROM projects GROUP BY status"
         ).fetchall()
@@ -196,6 +197,8 @@ def create_app(cfg: Config) -> FastAPI:
         return {
             "version": __version__,
             "inbox": inbox.counts(conn),
+            "attention": inbox.attention_count(conn, cfg.inbox.attention_min_relevance),
+            "attention_min_relevance": cfg.inbox.attention_min_relevance,
             "projects": {r["status"]: r["n"] for r in proj_rows},
             "mix": models.active_size_counts(conn),
             "last_briefing": briefs[0] if briefs else None,

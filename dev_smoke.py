@@ -957,6 +957,76 @@ def main() -> int:
                 assert client.get("/api/health", headers={"Host": "evil.example"}).status_code == 400
                 print("  ✓ status, reopen (archives its project), project patch, UI page + assets, host guard")
 
+            # 53. RSS/Atom feeds source (offline)
+            print("\n[53] feeds source: RSS + Atom parsing, freshness, take, errors...")
+            from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+            from email.utils import format_datetime
+            from vault.scraper.sources.feeds import Feeds, parse_feed
+
+            fresh = _dt.now(_tz.utc) - _td(hours=2)
+            stale = _dt.now(_tz.utc) - _td(hours=100)
+            rss = f"""<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>
+              <item><title>Sponsor: buy stuff</title><link>https://ex.com/s</link><pubDate>{format_datetime(fresh)}</pubDate></item>
+              <item><title>Fresh &amp; <b>good</b></title><link>https://ex.com/a</link><description>&lt;p&gt;hello&lt;/p&gt;</description><pubDate>{format_datetime(fresh)}</pubDate></item>
+              <item><title>Old</title><link>https://ex.com/old</link><pubDate>{format_datetime(stale)}</pubDate></item>
+              <item><title>Second fresh</title><link>https://www.reddit.com/r/SelfHosted/comments/x/y/</link><pubDate>{format_datetime(fresh)}</pubDate></item>
+            </channel></rss>""".encode()
+            atom = f"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+              <entry><title>Video</title><link rel="alternate" href="https://youtube.com/watch?v=1"/>
+                <published>{fresh.isoformat()}</published><author><name>Chan</name></author>
+                <media:group><media:description>about it</media:description></media:group></entry>
+            </feed>""".encode()
+            entries = parse_feed(rss)
+            assert [e["title"] for e in entries][:2] == ["Sponsor: buy stuff", "Fresh & good"]
+            assert entries[1]["summary"] == "hello" and entries[1]["published"] is not None
+            a = parse_feed(atom)[0]
+            assert (a["link"], a["summary"], a["author"]) == ("https://youtube.com/watch?v=1", "about it", "Chan")
+
+            class _Resp:
+                def __init__(self, body, code=200):
+                    self.content, self.status_code = body, code
+                def raise_for_status(self):
+                    if self.status_code >= 400:
+                        raise RuntimeError(f"HTTP {self.status_code}")
+
+            bodies = {"https://f/rss": _Resp(rss), "https://f/atom": _Resp(atom), "https://f/bad": _Resp(b"", 429)}
+            src = Feeds(feeds=[
+                {"name": "blog", "url": "https://f/rss", "take": 2, "tags": ["blog"]},
+                {"name": "yt", "url": "https://f/atom", "tags": ["youtube"]},
+                {"name": "broken", "url": "https://f/bad"},
+            ], pause=0)
+            src.session.get = lambda url, timeout=None: bodies[url]
+            got = list(src.fetch())
+            assert [c.title for c in got] == ["Fresh & good", "Second fresh", "Video"], [c.title for c in got]
+            assert got[0].source == "feed:blog" and "r/selfhosted" in got[1].tags
+            assert "429" in src.errors["broken"], src.errors
+            print("  ✓ RSS + Atom (YouTube) parsed; sponsor + stale dropped; take honoured; bad feed reported")
+
+            # 54. expiry + attention count
+            print("\n[54] stale finds expire; badge counts only what's worth attention...")
+            e_hi, _ = ib.add_item(conn, url="https://exp.test/hi", title="high")
+            e_lo, _ = ib.add_item(conn, url="https://exp.test/lo", title="low")
+            e_old, _ = ib.add_item(conn, url="https://exp.test/old", title="ancient, never reviewed")
+            ib.submit_review(conn, {"format_version": ib.REVIEW_FORMAT_VERSION, "analyst": "t", "items": [
+                {"id": e_hi, "relevance": 8, "summary": "good"},
+                {"id": e_lo, "relevance": 2, "summary": "meh"}]})
+            before = ib.attention_count(conn, 4)
+            assert ib.expire_stale(conn) == 0, "nothing is stale yet"
+            conn.execute("UPDATE inbox_items SET analyzed_at = datetime('now', '-4 days') WHERE id IN (?, ?)", (e_hi, e_lo))
+            conn.execute("UPDATE inbox_items SET created_at = datetime('now', '-30 days') WHERE id = ?", (e_old,))
+            conn.commit()
+            assert ib.expire_stale(conn) == 2
+            assert ib.get_item(conn, e_lo).status == ib.STATUS_EXPIRED, "low scorer expires after 3 days"
+            assert ib.get_item(conn, e_old).status == ib.STATUS_EXPIRED, "anything expires after 21 days"
+            assert ib.get_item(conn, e_hi).status == ib.STATUS_ANALYZED, "high scorer stays"
+            assert ib.attention_count(conn, 4) == before, "badge ignores the expired low scorer"
+            assert ib.counts(conn)["expired"] >= 2
+            q = ib.review_payload(conn, [], limit=500)
+            assert e_old not in {i["id"] for i in q["items"]}, "expired items aren't re-reviewed"
+            assert all(r["decision"] for r in q["recent_decisions"]), "expiry never counts as a decision"
+            assert ib.decide(conn, e_lo, ib.DECISION_BUILD_NEW), "you can still decide an expired find"
+            print("  ✓ low scorers expire after 3 days, anything after 21; not a decision; still decidable")
+
     print("\n" + "=" * 60)
     print("ALL TESTS PASSED ✓")
     print("=" * 60)

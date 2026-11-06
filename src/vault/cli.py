@@ -349,7 +349,8 @@ def scrape(ctx: click.Context, dry_run: bool):
     console.print(
         f"\n[bold]done[/bold]  found={summary.candidates_found}  "
         f"new={summary.new_inserted}  dup={summary.duplicates_skipped}  "
-        f"blocked={summary.blocked}  below_threshold={summary.below_threshold}"
+        f"blocked={summary.blocked}  below_threshold={summary.below_threshold}  "
+        f"expired={summary.expired}"
     )
     for src, n in summary.by_source.items():
         console.print(f"  • {src}: {n} fetched")
@@ -413,7 +414,8 @@ def inbox_list(ctx: click.Context, status: str | None, limit: int):
     conn = _get_conn(ctx)
     c = inbox.counts(conn)
     console.print(
-        f"[dim]new {c['new']} · analyzed {c['analyzed']} · decided {c['decided']}[/dim]"
+        f"[dim]new {c['new']} · analyzed {c['analyzed']} · decided {c['decided']}"
+        f" · expired {c['expired']}[/dim]"
     )
     items = inbox.list_items(conn, status=status, limit=limit)
     if not items:
@@ -452,6 +454,14 @@ def inbox_add(ctx: click.Context, url: str, title: str, description: str, tags: 
         console.print("  already a project, skipped")
     else:
         console.print(f"  already in inbox as #{item_id}")
+
+
+@inbox_group.command("expire")
+@click.pass_context
+def inbox_expire(ctx: click.Context):
+    """Expire stale undecided finds now (also runs with every scrape)."""
+    n = inbox.expire_with_config(_get_conn(ctx), ctx.obj["config"])
+    console.print(f"[green]✓[/green] expired {n} stale find(s)")
 
 
 @inbox_group.command("decide")

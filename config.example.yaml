@@ -30,7 +30,7 @@ interests:
 
 # Sources for the weekly scrape. Everything lands in the inbox for review.
 scraping:
-  max_candidates_per_week: 25   # new inbox items per scrape run
+  max_candidates_per_week: 40   # new inbox items per scrape run, shared fairly across sources
   min_interest_match: 0   # keyword hits needed; 0 = let the reviewer judge everything
   sources:
     github_trending:
@@ -45,6 +45,30 @@ scraping:
       enabled: true
       tags: [ai, devtools, python, rust, tutorial]
       max_items: 20
+    feeds:
+      enabled: true
+      max_age_hours: 30      # default freshness window; vault drops duplicates
+      feeds:
+        # Reddit: one combined feed, because Reddit rate-limits back-to-back requests
+        - {name: reddit, take: 8, tags: [reddit], url: "https://www.reddit.com/r/selfhosted+LocalLLaMA+SideProject+n8n+Python/top/.rss?t=day"}
+        - {name: show-hn, take: 5, max_age_hours: 72, tags: [hn, show-hn], url: "https://hnrss.org/show?points=100"}
+        - {name: lobsters, take: 5, tags: [lobsters], url: "https://lobste.rs/rss"}
+        - {name: simonwillison, take: 3, tags: [blog, ai], url: "https://simonwillison.net/atom/everything/"}
+        - {name: tldr-ai, take: 1, max_age_hours: 48, tags: [newsletter, ai], url: "https://tldr.tech/api/rss/ai"}
+        - {name: tldr-dev, take: 1, max_age_hours: 48, tags: [newsletter], url: "https://tldr.tech/api/rss/webdev"}
+        - {name: console-dev, take: 3, max_age_hours: 192, tags: [newsletter, devtools], url: "https://console.dev/rss.xml"}
+        - {name: yt-fireship, take: 2, tags: [youtube], url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA"}
+        - {name: yt-theo, take: 2, tags: [youtube], url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCbRP3c757lWg9M-U7TyEkXA"}
+        - {name: yt-primetime, take: 2, tags: [youtube], url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCUyeluBRhGPCW4rPe_UvBZQ"}
+        - {name: producthunt, take: 5, tags: [producthunt, devtools], url: "https://www.producthunt.com/feed?category=developer-tools"}
+
+# Inbox housekeeping, so the briefing is the only thing you need to read.
+# Expiring is not a decision: it never feeds back into the reviewer.
+inbox:
+  low_relevance: 3            # reviewed finds scored at or below this...
+  expire_low_after_days: 3    # ...expire after this many days undecided
+  expire_after_days: 21       # anything undecided expires after this
+  attention_min_relevance: 4  # the app's badge counts finds at or above this
 
 # LinkedIn posting behavior
 linkedin:

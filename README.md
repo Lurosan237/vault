@@ -102,8 +102,13 @@ Sources are configurable in `config.yaml`. Defaults:
 - `github_trending` — weekly trending repos
 - `hackernews` — HN front-page stories with score ≥ 50 from the last 7 days
 - `devto` — top articles in your tag list
+- `feeds` — any RSS/Atom feeds: by default a combined Reddit feed (r/selfhosted, LocalLLaMA, SideProject, n8n, Python), Show HN, Lobsters, Simon Willison, TLDR AI/Dev, Console.dev, Fireship / Theo / ThePrimeTime on YouTube, and Product Hunt dev tools. Each feed has a `take` (max per run) and `max_age_hours`; add one with a line under `scraping.sources.feeds.feeds`.
 
-New finds go to the **inbox**, not straight into your projects.
+New finds go to the **inbox**, not straight into your projects. Because the daily review runs `vault scrape` itself, all of this is collected with nothing else running.
+
+### Inbox housekeeping
+
+So the briefing is all you need to read, undecided finds **expire** (config `inbox:`): ones the reviewer scored 3 or lower after 3 days, anything after 21 days. Expiring isn't a decision — it never feeds back into reviews — and you can still decide an expired find. The app's badge only counts reviewed finds scored 4+, and the briefing opens on its top 5. `vault inbox expire` runs it by hand; it also runs with every scrape.
 
 ### Inbox, review, briefing
 

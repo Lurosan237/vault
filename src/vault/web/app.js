@@ -76,9 +76,10 @@ function longDate(s) {
 
 const SOURCE_LABEL = {
   github_trending: "GitHub", hackernews: "Hacker News", devto: "dev.to",
-  telegram: "Telegram", manual: "you",
+  telegram: "Telegram", manual: "you", feeds: "RSS feeds",
 };
-const sourceLabel = (s) => SOURCE_LABEL[s] || (s?.startsWith("n8n") ? s.replace("n8n:", "n8n · ") : s);
+const sourceLabel = (s) => SOURCE_LABEL[s] ||
+  (s?.startsWith("n8n:") ? s.replace("n8n:", "n8n · ") : s?.startsWith("feed:") ? s.slice(5) : s);
 // "dev.to · dev.to" says nothing twice; only show the domain when it adds something.
 const showDomain = (i) => {
   const d = domain(i.url), l = sourceLabel(i.source).toLowerCase();
@@ -142,10 +143,11 @@ async function refreshStatus() {
   setSignal("sig-n8n", STATUS.n8n.reachable ? "ok" : "warn", STATUS.n8n.reachable ? "on" : "off");
   const b = STATUS.last_briefing;
   setSignal("sig-review", b ? (Date.now() - parseTime(b.created_at) < 36e5 * 30 ? "ok" : "warn") : "", b ? ago(b.created_at) : "none");
-  const waiting = STATUS.inbox.new + STATUS.inbox.analyzed;
+  // Only reviewed finds worth a look; unread and low scorers don't nag.
   const badge = $("#badge-inbox");
-  badge.hidden = !waiting;
-  badge.textContent = waiting;
+  badge.hidden = !STATUS.attention;
+  badge.textContent = STATUS.attention;
+  badge.title = `${STATUS.attention} reviewed finds scored ${STATUS.attention_min_relevance}+ waiting for a decision`;
 }
 function setSignal(id, cls, text) {
   const el = $("#" + id);
@@ -192,6 +194,7 @@ function cardHTML(it) {
         ${it.description ? `<p class="what">${esc(it.description)}</p>` : ""}
         <p class="pending-note">Not reviewed yet — the next daily review will read it.</p>
       `}
+      ${it.status === "expired" && !it.decision ? `<p class="pending-note">Expired undecided — still yours to decide if it's worth it.</p>` : ""}
       <div class="actions">${actionsHTML(it)}</div>
     </div>
   </article>`;
@@ -313,7 +316,10 @@ async function viewBriefing(id) {
   catch (e) { if (e.status === 404) return (location.hash = "#/briefing"); throw e; }
   registerItems(b.items);
   const open = b.items.filter((i) => !i.decision).length;
-  const main_ = b.items.filter((i) => (i.analysis?.relevance ?? 0) >= 4);
+  const worth = b.items.filter((i) => (i.analysis?.relevance ?? 0) >= 4);
+  const TOP = 5;
+  const main_ = worth.slice(0, TOP);
+  const more = worth.slice(TOP);
   const low = b.items.filter((i) => (i.analysis?.relevance ?? 0) < 4);
 
   main.innerHTML = `
@@ -335,9 +341,14 @@ async function viewBriefing(id) {
         <b>${esc(t.name)}</b><span>${esc(t.note || "")}</span>
       </button>`).join("")}</div>` : ""}
     <hr class="rule double">
+    <div class="section-label">Top ${Math.min(TOP, main_.length) || ""} picks</div>
     <div class="cards" id="main-cards">${main_.map(cardHTML).join("") || `<p class="muted">Nothing scored 4 or higher in this batch.</p>`}</div>
+    ${more.length ? `
+      <details class="also"><summary>More worth a look · ${more.length}</summary>
+        <div class="cards">${more.map(cardHTML).join("")}</div>
+      </details>` : ""}
     ${low.length ? `
-      <details class="also"><summary>Also in this batch · ${low.length} low relevance</summary>
+      <details class="also"><summary>Low relevance · ${low.length} (expire on their own)</summary>
         <div class="cards">${low.map(cardHTML).join("")}</div>
       </details>` : ""}
     ${KEYS}`;
@@ -370,7 +381,8 @@ function emptyBriefing() {
 }
 
 const INBOX_FILTERS = [
-  ["waiting", "Waiting"], ["analyzed", "Reviewed"], ["new", "Unread"], ["decided", "Decided"], ["all", "All"],
+  ["waiting", "Waiting"], ["analyzed", "Reviewed"], ["new", "Unread"], ["decided", "Decided"],
+  ["expired", "Expired"], ["all", "All"],
 ];
 let inboxState = { filter: "waiting", source: "", q: "" };
 
@@ -378,11 +390,15 @@ async function viewInbox() {
   const { items, counts } = await api("/api/inbox?limit=500");
   registerItems(items);
   const sources = [...new Set(items.map((i) => i.source))].sort();
-  const n = { waiting: counts.new + counts.analyzed, analyzed: counts.analyzed, new: counts.new, decided: counts.decided, all: items.length };
+  const n = {
+    waiting: counts.new + counts.analyzed, analyzed: counts.analyzed, new: counts.new,
+    decided: counts.decided, expired: counts.expired, all: items.length,
+  };
 
   main.innerHTML = `
     <div class="kicker"><b>Inbox</b><span>everything found, waiting for you</span></div>
-    <h1 class="page-title">${n.waiting} waiting</h1>
+    <h1 class="page-title">${STATUS ? `${STATUS.attention} worth a look` : `${n.waiting} waiting`}</h1>
+    ${STATUS ? `<p class="muted" style="margin:0">${n.waiting} waiting in all · ${counts.new} not reviewed yet · low scorers expire on their own</p>` : ""}
     <form class="drop" id="drop">
       <input class="input" name="url" type="url" required placeholder="Drop a link you found — it joins the next review" aria-label="URL to add">
       <button class="btn primary" type="submit">Add</button>
@@ -401,7 +417,7 @@ async function viewInbox() {
     const q = inboxState.q.toLowerCase();
     const shown = items.filter((i) => {
       const f = inboxState.filter;
-      if (f === "waiting" && i.status === "decided") return false;
+      if (f === "waiting" && !["new", "analyzed"].includes(i.status)) return false;
       if (f !== "waiting" && f !== "all" && i.status !== f) return false;
       if (inboxState.source && i.source !== inboxState.source) return false;
       if (q && !`${i.title} ${i.url} ${i.analysis?.summary || ""}`.toLowerCase().includes(q)) return false;
@@ -412,7 +428,7 @@ async function viewInbox() {
       return `<div class="row" data-row="${i.id}">
         <span class="r ${tier(r)}">${r ?? "·"}</span>
         <span><span class="t">${esc(i.title)}</span><br><span class="s">${esc(sourceAndDomain(i))} · ${esc(ago(i.created_at))}</span></span>
-        <span class="st ${esc(i.decision || "")}">${esc(i.decision ? DECISION_LABEL[i.decision] : i.status === "new" ? "unread" : "reviewed")}</span>
+        <span class="st ${esc(i.decision || "")}">${esc(i.decision ? DECISION_LABEL[i.decision] : { new: "unread", analyzed: "reviewed", expired: "expired" }[i.status] || i.status)}</span>
       </div>`;
     }).join("") || `<p class="muted" style="padding:16px 4px">Nothing here.</p>`;
   };
@@ -533,11 +549,12 @@ Content-Type: application/json${s.api.token_required ? "\nX-Vault-Token: <your t
     <div class="desk">
       <section class="panel">
         <h3>Daily review</h3>
-        <p class="sub">A Claude scheduled task runs every morning at 8:00 while the Claude app is open. It scrapes, reads every page, and writes the briefing.</p>
+        <p class="sub">A Claude scheduled task runs every morning at 8:00 (or as soon as the Claude app opens). It scrapes every source and feed, reads every page, and writes the briefing — nothing else needs to be running.</p>
         <dl class="kv">
           <dt>Last briefing</dt><dd>${s.last_briefing ? `№${s.last_briefing.id} · ${esc(ago(s.last_briefing.created_at))} · ${s.last_briefing.n_items} finds` : "none yet"}</dd>
           <dt>Waiting</dt><dd>${s.inbox.new} unread · ${s.inbox.analyzed} reviewed, undecided</dd>
           <dt>Decided</dt><dd>${s.inbox.decided}</dd>
+          <dt>Expired</dt><dd>${s.inbox.expired} <span class="muted">· scored ≤3 and undecided for 3 days, or anything after 3 weeks</span></dd>
         </dl>
       </section>
       <section class="panel">

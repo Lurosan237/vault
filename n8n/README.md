@@ -1,7 +1,11 @@
 # n8n for vault
 
-n8n runs locally and collects finds from sources the built-in scrapers don't cover. It
-posts them to the vault inbox, where the daily Claude review picks them up.
+n8n runs locally and can post finds to the vault inbox from anything you wire up.
+
+> **The default feeds now live in vault itself** (`scraping.sources.feeds` in
+> `config.yaml`), so the daily review collects them with nothing else running. The
+> collector workflow below covers the same feeds, so it's optional: vault drops the
+> duplicates. Keep n8n for sources that aren't plain feeds (APIs, email, webhooks).
 
 ## Install (done once)
 
