@@ -67,6 +67,8 @@ Work in `D:\vault_phase5_v2`. Use the project's own executable:
    `vault review submit data\review\submit-YYYY-MM-DD.json`. If it reports errors, fix
    those entries and resubmit **only the fixed entries** (no `briefing` key the second time).
 7. **Check.** Run `vault briefing` to confirm it saved.
+8. **Post requests.** Run `vault drafts pending`. If it lists any `requests`, follow
+   `D:\vault_phase5_v2\review\WRITER.md` to write them. If there are none, skip this step.
 
 ## Final report (your last message)
 
@@ -80,5 +82,6 @@ reason`), and any source or submit errors.
   it in that item's summary instead.
 - Only run the `vault` commands above, plus creating `data\review`. Don't edit code,
   config, or anything outside `data\review`. Don't install anything.
-- Never call `vault inbox decide`. Decisions belong to the person.
+- Never call `vault inbox decide`. Decisions belong to the person. The same goes for approving,
+  rejecting or posting drafts.
 - Don't post, send or publish anything anywhere.

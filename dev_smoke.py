@@ -1027,6 +1027,72 @@ def main() -> int:
             assert ib.decide(conn, e_lo, ib.DECISION_BUILD_NEW), "you can still decide an expired find"
             print("  ✓ low scorers expire after 3 days, anything after 21; not a decision; still decidable")
 
+            # 55. studio: requests → writer contract → queue → approve/reject/posted
+            print("\n[55] LinkedIn studio flow (no real posting)...")
+            if _HAS_CONFIG:
+                from vault import studio
+                scfg = Config(database=str(db_path))
+                vs = studio.voice_state(conn, scfg)
+                assert vs["samples"], "earlier tests seeded voice samples"
+                prof = studio.analyze_voice(conn, scfg)
+                assert prof.sample_count == len(vs["samples"]) and studio.profile_path(scfg).exists()
+                with_proj = studio.request_draft(conn, proj_id, "learning_moment", "the parser broke on emoji")
+                general = studio.request_draft(conn, None, "anti_linkedin_rant")
+                try:
+                    studio.request_draft(conn, proj_id, "bogus")
+                    raise AssertionError("bad post_type accepted")
+                except ValueError:
+                    pass
+                pay = studio.drafts_payload(conn, scfg)
+                reqs = {r["request_id"]: r for r in pay["requests"]}
+                assert reqs[with_proj]["your_angle"] == "the parser broke on emoji" and reqs[with_proj]["project"]["title"]
+                assert reqs[general]["project"] is None and "No emojis" in pay["rules"] and pay["voice_samples"]
+                body = ("Hey guys, here I am again. The parser broke on emoji, of course it did. "
+                        "Turns out my regex treated surrogate pairs like two characters 🚀 #blessed. "
+                        "Fixed it, learned something, still hate linkedin. See you next time.")
+                res = studio.submit_drafts(conn, scfg, {"format_version": 1, "writer": "claude-scheduled", "drafts": [
+                    {"request_id": with_proj, "text": body},
+                    {"request_id": general, "text": "too short"},
+                    {"request_id": with_proj, "text": body},
+                ]})
+                assert len(res["saved"]) == 1 and len(res["errors"]) == 2, res
+                did = res["saved"][0]["draft_id"]
+                d = next(x for x in studio.list_drafts(conn) if x["id"] == did)
+                assert "🚀" not in d["content"] and "#blessed" not in d["content"], "sanitized"
+                assert sanitize("Hey guys.  \n\n\n  Second  para 🚀 .\nthird") == "Hey guys.\n\nSecond para.\nthird", \
+                    "sanitize keeps paragraph breaks"
+                assert d["writer"] == "claude-scheduled" and d["status"] == "draft"
+                assert [r["request_id"] for r in studio.drafts_payload(conn, scfg)["requests"]] == [general]
+                studio.cancel_request(conn, general)
+                assert not studio.drafts_payload(conn, scfg)["requests"]
+                n_before = len(models.list_voice_samples(conn))
+                edited = body.replace("🚀 #blessed", "") + " Also: test your regexes."
+                sid = studio.approve(conn, scfg, did, edited)
+                assert sid and len(models.list_voice_samples(conn)) == n_before + 1, "approved edit teaches the voice"
+                assert "test your regexes" in next(x for x in studio.list_drafts(conn) if x["id"] == did)["content"]
+                caps0 = studio.caps(conn, scfg)["posts_today"]
+                studio.mark_posted(conn, did)
+                assert studio.caps(conn, scfg)["posts_today"] == caps0 + 1, "manual post counts toward caps"
+                try:
+                    studio.edit_draft(conn, scfg, did, "nope")
+                    raise AssertionError("posted drafts must be read-only")
+                except ValueError:
+                    pass
+                r2 = studio.request_draft(conn, proj_id, "quick_win")
+                d2 = studio.submit_drafts(conn, scfg, {"format_version": 1, "writer": "t", "drafts": [
+                    {"request_id": r2, "text": "Shipped a tiny thing today. It works, mostly. Nobody asked. See you next time, still hate linkedin."}]})["saved"][0]["draft_id"]
+                studio.reject(conn, d2, "too generic")
+                assert next(x for x in studio.list_drafts(conn) if x["id"] == d2)["status"] == "rejected"
+                w = studio.instant_writer(scfg)
+                assert w["backend"] == scfg.linkedin.llm_backend and "ready" in w
+                st = client.get("/api/studio").json()
+                assert {"voice", "requests", "drafts", "post_types", "instant", "caps", "projects"} <= set(st)
+                assert client.post("/api/studio/requests", json={"post_type": "quick_win"}).status_code == 200
+                assert client.post("/api/studio/voice/samples", json={"content": "short"}).status_code == 400
+                if not w["ready"]:
+                    assert client.post("/api/studio/generate", json={"post_type": "quick_win"}).status_code == 400
+                print("  ✓ request → payload → submit (sanitized) → approve+learn → posted (caps) / reject; API wired")
+
     print("\n" + "=" * 60)
     print("ALL TESTS PASSED ✓")
     print("=" * 60)

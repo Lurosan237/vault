@@ -31,7 +31,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from vault import __version__
 from vault import db as dbmod
-from vault import inbox, models
+from vault import inbox, models, studio
 from vault.config import Config
 from vault.scraper.base import Candidate, interest_score
 
@@ -55,6 +55,29 @@ class InboxBatch(BaseModel):
 class DecisionIn(BaseModel):
     decision: str
     note: Optional[str] = None
+
+
+class DraftRequestIn(BaseModel):
+    project_id: Optional[int] = None
+    post_type: str = "project_milestone"
+    notes: str = ""
+
+
+class GenerateIn(BaseModel):
+    project_id: Optional[int] = None
+    post_type: str = "project_milestone"
+
+
+class DraftText(BaseModel):
+    content: Optional[str] = None
+
+
+class RejectIn(BaseModel):
+    reason: Optional[str] = None
+
+
+class SampleIn(BaseModel):
+    content: str
 
 
 class ProjectPatch(BaseModel):
@@ -362,6 +385,85 @@ def create_app(cfg: Config) -> FastAPI:
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         return dataclasses.asdict(models.get_project(conn, project_id))  # type: ignore[arg-type]
+
+    # ----- studio (LinkedIn) ----------------------------------------------
+
+    def _studio_call(fn, *args):
+        try:
+            return fn(*args)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/studio", dependencies=auth)
+    def get_studio(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        projects = [p for p in models.list_projects(conn, limit=500)
+                    if p.status != models.STATUS_ARCHIVED]
+        return {
+            "voice": studio.voice_state(conn, cfg),
+            "requests": studio.list_requests(conn, "pending"),
+            "drafts": studio.list_drafts(conn),
+            "post_types": studio.POST_TYPES,
+            "instant": studio.instant_writer(cfg),
+            "caps": studio.caps(conn, cfg),
+            "autopost": studio.autopost_status(),
+            "max_chars": studio.LINKEDIN_MAX_CHARS,
+            "projects": [{"id": p.id, "title": p.title, "status": p.status} for p in projects],
+        }
+
+    @app.post("/api/studio/requests", dependencies=auth)
+    def post_request(body: DraftRequestIn, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        rid = _studio_call(studio.request_draft, conn, body.project_id, body.post_type, body.notes)
+        return {"request_id": rid}
+
+    @app.post("/api/studio/requests/{request_id}/cancel", dependencies=auth)
+    def cancel_request(request_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        studio.cancel_request(conn, request_id)
+        return {"ok": True}
+
+    @app.post("/api/studio/generate", dependencies=auth)
+    def post_generate(body: GenerateIn, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        ready = studio.instant_writer(cfg)
+        if not ready["ready"]:
+            raise HTTPException(400, f"{ready['backend']} can't write right now: {ready['why']}")
+        try:
+            return {"draft_id": studio.generate_now(conn, cfg, body.project_id, body.post_type)}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except Exception as e:  # noqa: BLE001 — surface model/network failures to the UI
+            raise HTTPException(502, f"{ready['backend']} failed: {e}") from e
+
+    @app.post("/api/studio/drafts/{draft_id}", dependencies=auth)
+    def edit_draft(draft_id: int, body: DraftText, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        _studio_call(studio.edit_draft, conn, cfg, draft_id, body.content or "")
+        return {"ok": True}
+
+    @app.post("/api/studio/drafts/{draft_id}/approve", dependencies=auth)
+    def approve_draft(draft_id: int, body: DraftText, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        sid = _studio_call(studio.approve, conn, cfg, draft_id, body.content)
+        return {"ok": True, "voice_sample_id": sid}
+
+    @app.post("/api/studio/drafts/{draft_id}/reject", dependencies=auth)
+    def reject_draft(draft_id: int, body: RejectIn, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        _studio_call(studio.reject, conn, draft_id, body.reason)
+        return {"ok": True}
+
+    @app.post("/api/studio/drafts/{draft_id}/posted", dependencies=auth)
+    def posted_draft(draft_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        _studio_call(studio.mark_posted, conn, draft_id)
+        return {"ok": True, "caps": studio.caps(conn, cfg)}
+
+    @app.post("/api/studio/voice/samples", dependencies=auth)
+    def add_sample(body: SampleIn, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        return {"id": _studio_call(studio.add_sample, conn, body.content)}
+
+    @app.post("/api/studio/voice/samples/{sample_id}/delete", dependencies=auth)
+    def delete_sample(sample_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        return {"ok": studio.remove_sample(conn, sample_id)}
+
+    @app.post("/api/studio/voice/analyze", dependencies=auth)
+    def analyze_voice(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        prof = _studio_call(studio.analyze_voice, conn, cfg)
+        return {"profile": prof.to_dict(), "summary": prof.summary()}
 
     # ----- scrape ---------------------------------------------------------
 

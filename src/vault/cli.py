@@ -1028,6 +1028,54 @@ def drafts_reject(ctx: click.Context, draft_id: int, reason: str | None):
         console.print(f"  reason: {reason}")
 
 
+@drafts.command("request")
+@click.argument("project_id", type=int, required=False)
+@click.option("--type", "post_type", default="project_milestone",
+              type=click.Choice(["project_milestone", "quick_win", "learning_moment", "anti_linkedin_rant"]))
+@click.option("--notes", default="", help="Your angle: what happened, what broke, what to say.")
+@click.pass_context
+def drafts_request(ctx: click.Context, project_id: int | None, post_type: str, notes: str):
+    """Ask the Claude writer for a post (about a project, or general if no id)."""
+    from vault import studio
+
+    try:
+        rid = studio.request_draft(_get_conn(ctx), project_id, post_type, notes)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    console.print(f"[green]✓[/green] request #{rid} queued for the writer")
+
+
+@drafts.command("pending")
+@click.option("--out", default=None, type=click.Path(), help="write JSON here (UTF-8)")
+@click.pass_context
+def drafts_pending(ctx: click.Context, out: str | None):
+    """Post requests waiting for the writer, with your voice and the rules, as JSON."""
+    from vault import studio
+
+    _emit_json(studio.drafts_payload(_get_conn(ctx), ctx.obj["config"]), out)
+
+
+@drafts.command("submit")
+@click.argument("path", type=click.Path(allow_dash=True))
+@click.pass_context
+def drafts_submit(ctx: click.Context, path: str):
+    """Store written posts from a JSON file (or - for stdin) into the review queue."""
+    from vault import studio
+
+    raw = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8-sig")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise click.ClickException(f"not valid JSON: {e}") from e
+    res = studio.submit_drafts(_get_conn(ctx), ctx.obj["config"], payload)
+    for s_ in res["saved"]:
+        console.print(f"[green]✓[/green] request #{s_['request_id']} → draft #{s_['draft_id']}", highlight=False)
+    for e in res["errors"]:
+        console.print(f"  [yellow]! {e}[/yellow]", highlight=False)
+    if res["errors"] and not res["saved"]:
+        sys.exit(1)
+
+
 # ---------- config -----------------------------------------------------------
 
 @cli.group()

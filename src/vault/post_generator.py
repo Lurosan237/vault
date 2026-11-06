@@ -63,9 +63,13 @@ def sanitize(text: str) -> str:
     out = text
     for pat in _FORBIDDEN_PATTERNS:
         out = pat.sub("", out)
-    # collapse double spaces from removals
-    out = re.sub(r"\s{2,}", " ", out)
-    out = re.sub(r"\s+([.,!?])", r"\1", out)
+    # Collapse double spaces left by removals, but keep line breaks: LinkedIn
+    # posts live or die by their paragraphs.
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"[ \t]+([.,!?])", r"\1", out)
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = re.sub(r"\n[ \t]+", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
     return out.strip()
 
 

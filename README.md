@@ -142,7 +142,25 @@ The app runs the local API in the tray and opens the UI in its own Edge app wind
 - **Briefing**: the latest review as a front page: headline, summary, themes, and a card per find with relevance, what it is, why it matters to you, and recreate / new-idea suggestions. Decide with the buttons or the keyboard (`J`/`K` move, `R` recreate, `N` build new, `S` skip, `E` note, `U` undo).
 - **Inbox**: everything found, with filters and search; drop a link to add it to the next review.
 - **Projects**: backlog / active / paused / done, plus the weekend · month · long-haul mix.
+- **Studio**: LinkedIn posts in your voice (see below).
 - **Desk**: review status, scrape now, n8n status and the endpoint to post to, sources, interests.
+
+### Studio (LinkedIn)
+
+1. **Voice**: paste 2-5 of your real posts and click *Analyse voice*. Every post you approve (with your edits) is added automatically, so the voice keeps improving.
+2. **Write**: pick a project (or none, for a general post or a LinkedIn rant), the kind of post, and your angle (what happened, what broke).
+   - **Ask Claude to write it** queues a request. The daily review writes it, following [review/WRITER.md](review/WRITER.md) with your voice samples. You don't need an API key. For a draft right away, *Run now* the daily review in the Claude app.
+   - **Write now** appears when an API key is set for `linkedin.llm_backend` (for example `GEMINI_API_KEY`). It drafts instantly, with no template fallback.
+3. **Review**: edit the text in place, then *Approve* or *Reject* (a reason is kept for analytics; the text never becomes a voice sample).
+4. **Post**: *Copy & open LinkedIn*, paste it, post it yourself, then *Mark as posted* so the daily and weekly caps stay right. There's no bot on your account by default. The Playwright auto-poster (`vault linkedin login`, `vault post`) is still available from the CLI.
+
+All drafts, from any writer, are cleaned up before they reach you: emoji, hashtags and corporate phrases are removed, and paragraph breaks are kept.
+
+```bash
+vault drafts request 3 --type learning_moment --notes "the parser broke on emoji"
+vault drafts pending --out pending.json   # what the writer gets: rules, voice samples, requests
+vault drafts submit written.json          # the writer's posts -> review queue
+```
 
 Logs go to `data/vault-app.log`.
 

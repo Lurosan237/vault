@@ -290,7 +290,8 @@ document.addEventListener("keydown", (e) => {
   if (k === "1") return (location.hash = "#/briefing");
   if (k === "2") return (location.hash = "#/inbox");
   if (k === "3") return (location.hash = "#/projects");
-  if (k === "4") return (location.hash = "#/desk");
+  if (k === "4") return (location.hash = "#/studio");
+  if (k === "5") return (location.hash = "#/desk");
   if (!cards.length) return;
   const i = cards.indexOf(focused);
   if (k === "j" || e.key === "ArrowDown" && i >= 0) { e.preventDefault(); setFocus(cards[Math.min(i + 1, cards.length - 1)]); }
@@ -304,7 +305,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "e") { e.preventDefault(); $(".note-input", focused)?.focus(); }
 });
 
-const KEYS = `<p class="keys"><kbd>J</kbd><kbd>K</kbd> move · <kbd>R</kbd> recreate · <kbd>N</kbd> build new · <kbd>S</kbd> skip · <kbd>E</kbd> note · <kbd>U</kbd> undo · <kbd>O</kbd> open · <kbd>1</kbd>–<kbd>4</kbd> pages · <kbd>T</kbd> theme</p>`;
+const KEYS = `<p class="keys"><kbd>J</kbd><kbd>K</kbd> move · <kbd>R</kbd> recreate · <kbd>N</kbd> build new · <kbd>S</kbd> skip · <kbd>E</kbd> note · <kbd>U</kbd> undo · <kbd>O</kbd> open · <kbd>1</kbd>–<kbd>5</kbd> pages · <kbd>T</kbd> theme</p>`;
 
 // ---------- views ---------------------------------------------------------
 
@@ -612,6 +613,248 @@ Content-Type: application/json${s.api.token_required ? "\nX-Vault-Token: <your t
   };
 }
 
+// ---------- studio (LinkedIn) ----------------------------------------------
+
+const DRAFT_STATUS = { draft: "To review", approved: "Ready to post", posted: "Posted", rejected: "Rejected" };
+let studioState = { type: "project_milestone", project: "", notes: "" };
+
+async function viewStudio() {
+  const st = await api("/api/studio");
+  const open = st.drafts.filter((d) => d.status === "draft" || d.status === "approved");
+  const done = st.drafts.filter((d) => d.status === "posted" || d.status === "rejected");
+  const toReview = open.filter((d) => d.status === "draft").length;
+  const v = st.voice;
+  const caps = st.caps;
+  const instant = st.instant;
+  const projOpts = [...st.projects].sort((a, b) =>
+    ["active", "backlog", "paused", "done"].indexOf(a.status) - ["active", "backlog", "paused", "done"].indexOf(b.status));
+
+  main.innerHTML = `
+    <div class="kicker"><b>Studio</b><span>LinkedIn posts in your voice</span></div>
+    <h1 class="page-title">${toReview ? `${toReview} draft${toReview > 1 ? "s" : ""} to review` : open.length ? `${open.length} ready to post` : "Write something"}</h1>
+
+    <div class="strip">
+      <div class="strip-cell ${v.samples.length ? "" : "warn"}">
+        <div class="l">Voice</div>
+        <div class="v">${v.samples.length} sample${v.samples.length === 1 ? "" : "s"}${v.stale ? ` · <a href="#voice" data-jump="voice">re-analyse</a>` : ""}</div>
+        <div class="d">${v.samples.length ? (v.profile ? "profile ready" : "not analysed yet") : "add 2–5 of your real posts below"}</div>
+      </div>
+      <div class="strip-cell">
+        <div class="l">Writer</div>
+        <div class="v">Claude${instant.ready ? ` + ${esc(instant.backend)}` : ""}</div>
+        <div class="d">${instant.ready ? `${esc(instant.backend)} writes instantly; Claude via requests` : "requests are written by Claude — no API key needed"}</div>
+      </div>
+      <div class="strip-cell ${caps.can_post ? "" : "warn"}">
+        <div class="l">Posting</div>
+        <div class="v">${caps.posts_today} today · ${caps.posts_this_week} this week</div>
+        <div class="d">${caps.can_post ? "you post it yourself: copy &amp; open LinkedIn" : esc(caps.reason)}</div>
+      </div>
+    </div>
+
+    <section class="composer">
+      <div class="section-label">Write a post</div>
+      <div class="compose-grid">
+        <label class="field"><span>About</span>
+          <select id="c-project">
+            <option value="">Nothing specific (general post)</option>
+            ${projOpts.map((p) => `<option value="${p.id}" ${String(p.id) === studioState.project ? "selected" : ""}>${esc(p.title)} · ${esc(p.status)}</option>`).join("")}
+          </select>
+        </label>
+        <div class="field"><span>Kind of post</span>
+          <div class="seg" id="c-type">${Object.entries(st.post_types).map(([k, t]) =>
+            `<button type="button" data-t="${k}" class="${studioState.type === k ? "on" : ""}">${esc(t.label)}</button>`).join("")}</div>
+          <p class="hint" id="c-guide">${esc(st.post_types[studioState.type].guide)}</p>
+        </div>
+        <label class="field wide"><span>Your angle <em>— what happened, what broke, what you want to say</em></span>
+          <textarea id="c-notes" rows="3" class="input" placeholder="e.g. the scraper was ranking dev.to above everything because of tag spam; fixed it with round-robin. still hate linkedin.">${esc(studioState.notes)}</textarea>
+        </label>
+      </div>
+      <div class="compose-actions">
+        <button class="btn primary" id="c-ask">Ask Claude to write it</button>
+        <button class="btn" id="c-now" ${instant.ready ? "" : `disabled title="${esc(instant.why || "no instant writer")}"`}>Write now${instant.ready ? ` with ${esc(instant.backend)}` : ""}</button>
+        ${projOpts.length ? "" : `<span class="muted">No projects yet — decide on a find (Recreate / Build new) to get one.</span>`}
+      </div>
+      ${st.requests.length ? `
+        <div class="requests">
+          ${st.requests.map((r) => `
+            <div class="req">
+              <span class="pulse"></span>
+              <span><b>${esc(r.project_title || "General post")}</b> · ${esc(st.post_types[r.post_type]?.label || r.post_type)}${r.notes ? ` · <span class="muted">“${esc(r.notes.slice(0, 80))}${r.notes.length > 80 ? "…" : ""}”</span>` : ""}</span>
+              <span class="muted">waiting ${esc(ago(r.created_at))}</span>
+              <button class="btn ghost small" data-cancel="${r.id}">Cancel</button>
+            </div>`).join("")}
+          <p class="hint">Claude writes these with the 8:00 review — or now: in the Claude app, open <b>Scheduled → vault — daily project review → Run now</b>.</p>
+        </div>` : ""}
+    </section>
+
+    <div class="section-label">Drafts</div>
+    <div class="cards" id="drafts">${open.map((d) => draftHTML(d, st.max_chars)).join("") ||
+      `<p class="muted">No drafts yet. Ask for one above.</p>`}</div>
+    ${done.length ? `
+      <details class="also"><summary>History · ${done.length}</summary>
+        <div class="cards">${done.map((d) => draftHTML(d, st.max_chars)).join("")}</div>
+      </details>` : ""}
+
+    <details class="also voice" id="voice" ${v.samples.length ? "" : "open"}>
+      <summary>Your voice · ${v.samples.length} sample${v.samples.length === 1 ? "" : "s"}</summary>
+      <div class="voice-body">
+        <p class="hint">Real posts you wrote. Every draft is written to sound like these, and every post you approve (with your edits) is added here automatically.</p>
+        ${v.profile_summary ? `<pre class="snippet">${esc(v.profile_summary)}</pre>` : ""}
+        <div class="compose-actions">
+          <button class="btn" id="v-analyze" ${v.samples.length ? "" : "disabled"}>${v.profile ? "Re-analyse voice" : "Analyse voice"}</button>
+        </div>
+        <textarea id="v-new" rows="5" class="input" placeholder="Paste one of your real posts…"></textarea>
+        <div class="compose-actions"><button class="btn primary" id="v-add">Add sample</button></div>
+        <div class="samples">${v.samples.map((smp) => `
+          <div class="sample">
+            <div class="pm">#${smp.id} · ${esc(smp.source)} · ${esc(ago(smp.created_at))}
+              <button class="btn ghost small" data-del-sample="${smp.id}">Remove</button></div>
+            <p>${esc(smp.content.slice(0, 280))}${smp.content.length > 280 ? "…" : ""}</p>
+          </div>`).join("")}</div>
+      </div>
+    </details>`;
+
+  // composer
+  $("#c-type").onclick = (e) => {
+    const b = e.target.closest("[data-t]");
+    if (!b) return;
+    studioState.type = b.dataset.t;
+    $$("#c-type button").forEach((x) => x.classList.toggle("on", x === b));
+    $("#c-guide").textContent = st.post_types[studioState.type].guide;
+  };
+  $("#c-project").onchange = (e) => (studioState.project = e.target.value);
+  $("#c-notes").oninput = (e) => (studioState.notes = e.target.value);
+  const body = () => ({ project_id: studioState.project ? Number(studioState.project) : null, post_type: studioState.type });
+  $("#c-ask").onclick = async () => {
+    try {
+      await api("/api/studio/requests", { method: "POST", body: { ...body(), notes: studioState.notes } });
+      studioState.notes = "";
+      toast("Queued for Claude — it writes with the 8:00 review, or Run now in the Claude app");
+      viewStudio();
+    } catch (e) { toast(`Couldn't queue: ${e.message}`); }
+  };
+  $("#c-now").onclick = async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true; b.textContent = "Writing…";
+    try {
+      const r = await api("/api/studio/generate", { method: "POST", body: body() });
+      toast(`Draft #${r.draft_id} written`);
+      viewStudio();
+    } catch (err) { toast(err.message); b.disabled = false; b.textContent = "Write now"; }
+  };
+  $$("[data-cancel]", main).forEach((b) => b.onclick = async () => {
+    await api(`/api/studio/requests/${b.dataset.cancel}/cancel`, { method: "POST" });
+    viewStudio();
+  });
+  $$("[data-jump]", main).forEach((a) => a.onclick = (e) => {
+    e.preventDefault();
+    const d = $("#voice"); d.open = true; d.scrollIntoView({ behavior: "smooth" });
+  });
+
+  // drafts
+  // Height follows the text via CSS field-sizing: content.
+  $$(".draft textarea", main).forEach((ta) => {
+    ta.oninput = () => {
+      const c = ta.closest(".draft").querySelector(".counter");
+      c.textContent = `${ta.value.length} / ${st.max_chars}`;
+      c.classList.toggle("over", ta.value.length > st.max_chars);
+      ta.closest(".draft").classList.add("dirty");
+    };
+  });
+  $("#drafts")?.addEventListener("click", draftAction);
+  $$(".also .cards", main).forEach((c) => c.addEventListener("click", draftAction));
+
+  // voice
+  $("#v-add").onclick = async () => {
+    const t = $("#v-new").value.trim();
+    try {
+      await api("/api/studio/voice/samples", { method: "POST", body: { content: t } });
+      toast("Sample added — re-analyse when you're done adding");
+      viewStudio().then(() => { $("#voice").open = true; });
+    } catch (e) { toast(e.message); }
+  };
+  $("#v-analyze").onclick = async () => {
+    try {
+      await api("/api/studio/voice/analyze", { method: "POST" });
+      toast("Voice profile updated");
+      viewStudio().then(() => { $("#voice").open = true; });
+    } catch (e) { toast(e.message); }
+  };
+  $$("[data-del-sample]", main).forEach((b) => b.onclick = async () => {
+    if (!confirm("Remove this voice sample?")) return;
+    await api(`/api/studio/voice/samples/${b.dataset.delSample}/delete`, { method: "POST" });
+    viewStudio().then(() => { $("#voice").open = true; });
+  });
+}
+
+function draftHTML(d, max) {
+  const score = d.voice_score == null ? null : Math.round(d.voice_score * 100);
+  const editable = d.status === "draft" || d.status === "approved";
+  const writer = d.writer === "claude-scheduled" ? "Claude" : d.writer || "";
+  return `
+  <article class="card draft ${d.status}" data-draft="${d.id}">
+    <div class="score ${score == null ? "none" : ""}">
+      <span class="n">${score ?? "–"}</span><span class="of">VOICE</span>
+    </div>
+    <div class="body">
+      <div class="card-head">
+        <h3>${esc(d.project_title || "General post")}</h3>
+        <span class="card-id">#${d.id}</span>
+      </div>
+      <div class="meta">
+        <span class="tag">${esc(DRAFT_STATUS[d.status] || d.status)}</span>
+        ${writer ? `<span>by ${esc(writer)}</span>` : ""}
+        <span>${esc(ago(d.created_at))}</span>
+        ${d.posted_at ? `<span>posted ${esc(ago(d.posted_at))}</span>` : ""}
+      </div>
+      ${editable
+        ? `<textarea class="draft-text" spellcheck="true" aria-label="Draft text">${esc(d.content)}</textarea>
+           <div class="counter ${d.content.length > max ? "over" : ""}">${d.content.length} / ${max}</div>`
+        : `<p class="draft-final">${esc(d.content)}</p>`}
+      <div class="actions">${{
+        draft: `<button class="btn primary" data-d="approve">Approve</button>
+                <button class="btn" data-d="save">Save edit</button>
+                <input class="input note-input" data-reason placeholder="why it's off (optional)" maxlength="200">
+                <button class="btn ghost" data-d="reject">Reject</button>`,
+        approved: `<button class="btn accent" data-d="copy">Copy &amp; open LinkedIn</button>
+                   <button class="btn" data-d="posted">Mark as posted</button>
+                   <button class="btn ghost" data-d="save">Save edit</button>`,
+      }[d.status] || ""}</div>
+    </div>
+  </article>`;
+}
+
+async function draftAction(e) {
+  const b = e.target.closest("[data-d]");
+  if (!b) return;
+  const card = b.closest(".draft");
+  const id = card.dataset.draft;
+  const text = $("textarea", card)?.value;
+  try {
+    if (b.dataset.d === "save") {
+      await api(`/api/studio/drafts/${id}`, { method: "POST", body: { content: text } });
+      toast("Saved");
+    } else if (b.dataset.d === "approve") {
+      const r = await api(`/api/studio/drafts/${id}/approve`, { method: "POST", body: { content: text } });
+      toast(r.voice_sample_id ? "Approved — and added to your voice" : "Approved");
+    } else if (b.dataset.d === "reject") {
+      const reason = $("[data-reason]", card)?.value.trim() || null;
+      await api(`/api/studio/drafts/${id}/reject`, { method: "POST", body: { reason } });
+      toast("Rejected — the reason is kept, the text never becomes a sample");
+    } else if (b.dataset.d === "copy") {
+      if (card.classList.contains("dirty")) await api(`/api/studio/drafts/${id}`, { method: "POST", body: { content: text } });
+      await navigator.clipboard.writeText(text);
+      window.open("https://www.linkedin.com/feed/?shareActive=true", "_blank", "noopener");
+      toast("Copied. Paste it into LinkedIn, post it, then come back and Mark as posted.");
+      return;
+    } else if (b.dataset.d === "posted") {
+      await api(`/api/studio/drafts/${id}/posted`, { method: "POST" });
+      toast("Logged as posted");
+    }
+    viewStudio();
+  } catch (err) { toast(err.message); }
+}
+
 // ---------- router --------------------------------------------------------
 
 async function route() {
@@ -625,6 +868,7 @@ async function route() {
     if (name === "inbox") await viewInbox();
     else if (name === "projects") await viewProjects();
     else if (name === "desk") await viewDesk();
+    else if (name === "studio") await viewStudio();
     else await viewBriefing(arg ? Number(arg) : null);
     clearTimeout(slow);
     main.focus({ preventScroll: true });

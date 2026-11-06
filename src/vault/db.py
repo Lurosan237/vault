@@ -98,6 +98,18 @@ CREATE TABLE IF NOT EXISTS briefings (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Posts you've asked Claude to write; the draft-writer task fulfils them.
+CREATE TABLE IF NOT EXISTS draft_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+    post_type TEXT NOT NULL DEFAULT 'project_milestone',
+    notes TEXT NOT NULL DEFAULT '',           -- your angle: what happened, what broke
+    status TEXT NOT NULL DEFAULT 'pending',   -- pending | done | cancelled
+    draft_id INTEGER REFERENCES linkedin_drafts(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    done_at TEXT
+);
+
 -- One analysis per item; a re-review replaces it.
 CREATE TABLE IF NOT EXISTS analyses (
     item_id INTEGER PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
