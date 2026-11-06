@@ -467,7 +467,7 @@ const SIZE_HELP = {
 };
 
 async function viewProjects() {
-  const { projects, mix } = await api("/api/projects");
+  const { projects, mix, kickoff_on_start: kickoffOnStart } = await api("/api/projects");
   const byStatus = (s) => projects.filter((p) => p.status === s || (s === "backlog" && p.status === "candidate"));
   const gaps = ["weekend", "month", "long_haul"].filter((s) => !mix[s]);
 
@@ -500,7 +500,9 @@ async function viewProjects() {
     if (a === "plus") body.progress = Math.min(100, p.progress + 10);
     if (a === "minus") body.progress = Math.max(0, p.progress - 10);
     try {
+      if (a === "claude") return openInClaude(id);
       await api(`/api/projects/${id}`, { method: "POST", body });
+      if (a === "start" && kickoffOnStart) return openInClaude(id);
       if (a === "archive") toast(`Archived #${id}`, { label: "Undo", run: async () => { await api(`/api/projects/${id}`, { method: "POST", body: { status: p.status } }); viewProjects(); } });
       viewProjects();
     } catch (err) { toast(`Couldn't update: ${err.message}`); }
@@ -512,13 +514,25 @@ async function viewProjects() {
   });
 }
 
+async function openInClaude(id) {
+  try {
+    const r = await api(`/api/projects/${id}/kickoff`, { method: "POST" });
+    if (r.opened) {
+      toast(`Opening Claude Code in ${r.workspace.split(/[\/]/).pop()} — confirm the folder in the Claude app`);
+    } else {
+      toast("Couldn't open Claude automatically", { label: "Open link", run: () => (location.href = r.url) });
+    }
+  } catch (e) { toast(`Couldn't start the Claude session: ${e.message}`); }
+  viewProjects();
+}
+
 function pcardHTML(p) {
   const src = (p.notes || "").match(/inspired by (\S+)/)?.[1];
-  const btn = (a, l) => `<button class="btn small ${a === "start" || a === "done" ? "primary" : ""}" data-p="${a}">${l}</button>`;
+  const btn = (a, l) => `<button class="btn small ${a === "start" || a === "done" ? "primary" : a === "claude" ? "accent" : ""}" data-p="${a}">${l}</button>`;
   const actions = {
     backlog: btn("start", "Start") + btn("archive", "Archive"),
     candidate: btn("start", "Start") + btn("archive", "Archive"),
-    active: btn("minus", "−10%") + btn("plus", "+10%") + btn("pause", "Pause") + btn("done", "Done"),
+    active: btn("claude", "Open in Claude") + btn("minus", "−10%") + btn("plus", "+10%") + btn("pause", "Pause") + btn("done", "Done"),
     paused: btn("resume", "Resume") + btn("archive", "Archive"),
     done: btn("reopen", "Reopen"),
   }[p.status] || "";
@@ -526,6 +540,7 @@ function pcardHTML(p) {
     <h4>${esc(p.title)}</h4>
     <div class="pm">#${p.id} · ${p.size ? esc(SIZE_LABEL[p.size] || p.size) : `<select aria-label="Set size" style="padding:1px 4px;font-size:11.5px"><option value="">set size…</option>${Object.entries(SIZE_LABEL).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>`}${src ? ` · <a href="${esc(safeUrl(src))}" target="_blank" rel="noopener noreferrer">source ↗</a>` : ""}</div>
     ${p.description ? `<p>${esc(p.description)}</p>` : ""}
+    ${p.workspace ? `<div class="pm ws" title="${esc(p.workspace)}">▸ ${esc(p.workspace.split(/[\/]/).pop())}</div>` : ""}
     ${p.status === "active" ? `<div class="bar" title="${p.progress}%"><i style="width:${Number(p.progress) || 0}%"></i></div>` : ""}
     <div class="pa">${actions}</div>
   </article>`;
@@ -683,7 +698,7 @@ async function viewStudio() {
               <span class="muted">waiting ${esc(ago(r.created_at))}</span>
               <button class="btn ghost small" data-cancel="${r.id}">Cancel</button>
             </div>`).join("")}
-          <p class="hint">Claude writes these with the 8:00 review — or now: in the Claude app, open <b>Scheduled → vault — daily project review → Run now</b>.</p>
+          <p class="hint">Claude writes these with the 8:00 review — or now: in the Claude app, open <b>Scheduled → vault — write drafts → Run now</b>.</p>
         </div>` : ""}
     </section>
 

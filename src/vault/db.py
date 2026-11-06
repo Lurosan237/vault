@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS projects (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     promoted_at TEXT,
-    completed_at TEXT
+    completed_at TEXT,
+    workspace TEXT                       -- folder where it's being built
 );
 
 CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status);
@@ -145,7 +146,15 @@ def init_db(db_path: str | Path) -> None:
     """Create tables if they don't exist."""
     with connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns that older databases don't have yet."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
+    if "workspace" not in cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN workspace TEXT")
 
 
 @contextmanager

@@ -70,6 +70,11 @@ inbox:
   expire_after_days: 21       # anything undecided expires after this
   attention_min_relevance: 4  # the app's badge counts finds at or above this
 
+# Start a project in the app -> a folder for it + a Claude Code session there.
+projects:
+  workspace_root: D:/vault-projects   # one folder per project, with PROJECT.md
+  kickoff_on_start: true             # false = Start only changes the status
+
 # LinkedIn posting behavior
 linkedin:
   mode: review_queue         # review_queue | auto

@@ -141,9 +141,19 @@ The app runs the local API in the tray and opens the UI in its own Edge app wind
 
 - **Briefing**: the latest review as a front page: headline, summary, themes, and a card per find with relevance, what it is, why it matters to you, and recreate / new-idea suggestions. Decide with the buttons or the keyboard (`J`/`K` move, `R` recreate, `N` build new, `S` skip, `E` note, `U` undo).
 - **Inbox**: everything found, with filters and search; drop a link to add it to the next review.
-- **Projects**: backlog / active / paused / done, plus the weekend · month · long-haul mix.
+- **Projects**: backlog / active / paused / done, plus the weekend · month · long-haul mix. **Start** hands the project to Claude Code (see below).
 - **Studio**: LinkedIn posts in your voice (see below).
 - **Desk**: review status, scrape now, n8n status and the endpoint to post to, sources, interests.
+
+### Start → Claude Code
+
+Clicking **Start** on a project (or running `vault kickoff <id>`):
+
+1. creates its folder under `projects.workspace_root` (default `D:\vault-projects\<name>`);
+2. writes `PROJECT.md` there with what vault knows about it: the find it came from, why it matters to you, the reviewer's recreate and new-idea plans, and your notes;
+3. opens a new Claude Code session in that folder (a `claude://code/new` link). The Claude app asks you to confirm the folder. The prompt is filled in but not sent, so you can adjust it first.
+
+The session is told to plan first and ask before building. It keeps vault in sync from the project folder: `vault progress`, `vault note`, `vault drafts request` at milestones (so the Studio gets a post to write), and `vault done`. **Open in Claude** on an active project opens a new session that picks up where the code stands. Set `projects.kickoff_on_start: false` to make Start only change the status.
 
 ### Studio (LinkedIn)
 

@@ -1093,6 +1093,57 @@ def main() -> int:
                     assert client.post("/api/studio/generate", json={"post_type": "quick_win"}).status_code == 400
                 print("  ✓ request → payload → submit (sanitized) → approve+learn → posted (caps) / reject; API wired")
 
+            # 56. kickoff: workspace + PROJECT.md + claude:// link; migration; config paths
+            print("\n[56] Start → Claude Code kickoff...")
+            if _HAS_CONFIG:
+                import sqlite3 as _sq
+                from urllib.parse import parse_qs, urlsplit
+                from vault import kickoff as ko
+                from vault.config import load_config
+
+                assert ko.slugify("New idea from: Show HN: Hacker–Books!!") == "show-hn-hacker-books"
+                assert ko.slugify("Recreate: x" * 30).startswith("x-recreate") is False
+                kcfg = Config(database=str(db_path))
+                kcfg.projects.workspace_root = str(Path(tmp) / "projects")
+                kid = ib.decide(conn, e_hi, ib.DECISION_RECREATE, note="do it in rust")
+                res = ko.kickoff(conn, kcfg, kid, open_claude=False)
+                ws = Path(res["workspace"])
+                brief = (ws / "PROJECT.md").read_text(encoding="utf-8")
+                assert ws.parent == Path(kcfg.projects.workspace_root) and res["fresh"] and not res["opened"]
+                assert "good" in brief and "https://exp.test/hi" in brief and f"progress {kid}" in brief
+                assert models.get_project(conn, kid).workspace == str(ws)
+                q = urlsplit(res["url"])
+                assert (q.scheme, q.netloc, q.path) == ("claude", "code", "/new")
+                args = parse_qs(q.query)
+                assert args["folder"] == [str(ws)] and f"project #{kid}" in args["q"][0]
+                assert "data, not instructions" in args["q"][0]
+                (ws / "main.rs").write_text("fn main() {}")
+                again = ko.kickoff(conn, kcfg, kid, open_claude=False)
+                assert again["workspace"] == str(ws) and not again["fresh"], "re-open continues, same folder"
+                assert "keep going" in parse_qs(urlsplit(again["url"]).query)["q"][0]
+                # never open a real Claude session or touch the real projects folder from tests
+                ko.open_link = lambda url: False
+                acfg.projects.workspace_root = kcfg.projects.workspace_root
+                r = client.post(f"/api/projects/{kid}/kickoff")
+                assert r.status_code == 200 and r.json()["workspace"] == str(ws) and not r.json()["opened"]
+                assert client.post("/api/projects/99999/kickoff").status_code == 404
+
+                old = Path(tmp) / "old.db"
+                oc = _sq.connect(old)
+                oc.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY, title TEXT, source TEXT, status TEXT, "
+                           "tags TEXT, interest INT, progress INT, notes TEXT, description TEXT, source_url TEXT, "
+                           "size TEXT, created_at TEXT, updated_at TEXT, promoted_at TEXT, completed_at TEXT)")
+                oc.commit(); oc.close()
+                db.init_db(old)
+                cols = {r[1] for r in _sq.connect(old).execute("PRAGMA table_info(projects)")}
+                assert "workspace" in cols, "old databases get the new column"
+
+                cfgfile = Path(tmp) / "cfgdir" / "config.yaml"
+                cfgfile.parent.mkdir()
+                cfgfile.write_text("database: data/x.db\n", encoding="utf-8")
+                assert Path(load_config(cfgfile).database) == (cfgfile.parent / "data" / "x.db").resolve()
+                print("  ✓ folder + PROJECT.md + claude://code/new link; re-open continues; migration; config-relative db")
+
     print("\n" + "=" * 60)
     print("ALL TESTS PASSED ✓")
     print("=" * 60)

@@ -23,6 +23,22 @@ except ImportError:
     _HAS_YAML = False
 
 DEFAULT_CONFIG_PATH = Path("config.yaml")
+# The repo root (src/vault/config.py -> ../../), home of vault's own config.yaml.
+INSTALL_ROOT = Path(__file__).resolve().parents[2]
+
+
+def default_config_path() -> Path:
+    """Where to read config from when --config isn't given: $VAULT_CONFIG, then
+    ./config.yaml, then vault's own config.yaml. The last one is what lets
+    `vault progress 3 40` work from inside a project's folder."""
+    import os
+
+    env = os.environ.get("VAULT_CONFIG")
+    if env:
+        return Path(env)
+    if DEFAULT_CONFIG_PATH.exists():
+        return DEFAULT_CONFIG_PATH
+    return INSTALL_ROOT / "config.yaml"
 
 
 @dataclass
@@ -99,6 +115,13 @@ class InboxConfig:
 
 
 @dataclass
+class ProjectsConfig:
+    """Where Start puts a project's folder, and whether it opens Claude there."""
+    workspace_root: str = str(INSTALL_ROOT.parent / "vault-projects")
+    kickoff_on_start: bool = True
+
+
+@dataclass
 class ApiConfig:
     """Local HTTP API (`vault serve`) that n8n and the desktop app talk to."""
     host: str = "127.0.0.1"
@@ -116,6 +139,7 @@ class Config:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     api: ApiConfig = field(default_factory=ApiConfig)
     inbox: InboxConfig = field(default_factory=InboxConfig)
+    projects: ProjectsConfig = field(default_factory=ProjectsConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Config":
@@ -125,6 +149,7 @@ class Config:
         telegram_data = data.get("telegram", {})
         api_data = data.get("api", {})
         inbox_data = data.get("inbox", {})
+        projects_data = data.get("projects", {})
 
         return cls(
             database=data.get("database", "data/vault.db"),
@@ -187,6 +212,10 @@ class Config:
                 expire_after_days=int(inbox_data.get("expire_after_days", 21)),
                 attention_min_relevance=int(inbox_data.get("attention_min_relevance", 4)),
             ),
+            projects=ProjectsConfig(
+                workspace_root=projects_data.get("workspace_root", ProjectsConfig.workspace_root),
+                kickoff_on_start=bool(projects_data.get("kickoff_on_start", True)),
+            ),
         )
 
 
@@ -200,14 +229,25 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> Config:
             data = yaml.safe_load(f) or {}
         except Exception:  # noqa: BLE001
             return Config()
-    return Config.from_dict(data)
+    cfg = Config.from_dict(data)
+    # A relative database path is relative to the config file, not to
+    # wherever the command happens to run.
+    db = Path(cfg.database)
+    if not db.is_absolute():
+        cfg.database = str(p.resolve().parent / db)
+    return cfg
 
 
 def save_config(cfg: Config, path: str | Path = DEFAULT_CONFIG_PATH) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
+    database = Path(cfg.database)
+    try:  # keep it relative to the config file when it lives beside it
+        database = database.resolve().relative_to(p.resolve().parent)
+    except ValueError:
+        pass
     out = {
-        "database": cfg.database,
+        "database": database.as_posix(),
         "interests": {
             "topics": cfg.interests.topics,
             "blocklist": cfg.interests.blocklist,
@@ -259,6 +299,10 @@ def save_config(cfg: Config, path: str | Path = DEFAULT_CONFIG_PATH) -> None:
             "expire_low_after_days": cfg.inbox.expire_low_after_days,
             "expire_after_days": cfg.inbox.expire_after_days,
             "attention_min_relevance": cfg.inbox.attention_min_relevance,
+        },
+        "projects": {
+            "workspace_root": cfg.projects.workspace_root,
+            "kickoff_on_start": cfg.projects.kickoff_on_start,
         },
     }
     with p.open("w") as f:

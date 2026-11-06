@@ -95,15 +95,17 @@ def _print_project(p: models.Project, detailed: bool = False) -> None:
 @click.option(
     "--config",
     "config_path",
-    default="config.yaml",
-    show_default=True,
+    default=None,
     type=click.Path(),
-    help="Path to config.yaml",
+    help="Path to config.yaml (default: $VAULT_CONFIG, ./config.yaml, then vault's own).",
 )
 @click.pass_context
-def cli(ctx: click.Context, config_path: str):
+def cli(ctx: click.Context, config_path: str | None):
     """vault — your project + content machine."""
+    from vault.config import default_config_path
+
     ctx.ensure_object(dict)
+    config_path = config_path or str(default_config_path())
     ctx.obj["config_path"] = config_path
     ctx.obj["config"] = load_config(config_path)
 
@@ -579,6 +581,30 @@ def serve(ctx: click.Context, host: str | None, port: int | None):
         highlight=False,
     )
     uvicorn.run(create_app(cfg), host=host, port=port, log_level="info")
+
+
+@cli.command()
+@click.argument("project_id", type=int)
+@click.option("--no-open", is_flag=True, help="Prepare the folder and print the link, don't open Claude.")
+@click.pass_context
+def kickoff(ctx: click.Context, project_id: int, no_open: bool):
+    """Set up a project's folder + PROJECT.md and open a Claude Code session there."""
+    from vault import kickoff as ko
+
+    conn = _get_conn(ctx)
+    p = models.get_project(conn, project_id)
+    if p and p.status in (models.STATUS_BACKLOG, models.STATUS_CANDIDATE, models.STATUS_PAUSED):
+        models.update_status(conn, project_id, models.STATUS_ACTIVE, touch_promoted=True)
+    try:
+        res = ko.kickoff(conn, ctx.obj["config"], project_id, open_claude=not no_open)
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    console.print(f"[green]✓[/green] workspace: {res['workspace']}", highlight=False)
+    if res["opened"]:
+        console.print("  opening Claude Code there — confirm the folder in the Claude app")
+    else:
+        console.print("  open this link to start the Claude Code session:")
+        click.echo(res["url"])
 
 
 @cli.command("app")

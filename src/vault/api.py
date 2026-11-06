@@ -360,7 +360,22 @@ def create_app(cfg: Config) -> FastAPI:
         return {
             "projects": [dataclasses.asdict(p) for p in projects],
             "mix": models.active_size_counts(conn),
+            "kickoff_on_start": cfg.projects.kickoff_on_start,
+            "workspace_root": cfg.projects.workspace_root,
         }
+
+    @app.post("/api/projects/{project_id}/kickoff", dependencies=auth)
+    def post_kickoff(project_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        """Folder + PROJECT.md, then a Claude Code session there (the Claude
+        app asks you to confirm the folder)."""
+        from vault import kickoff
+
+        try:
+            return kickoff.kickoff(conn, cfg, project_id)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from e
+        except OSError as e:
+            raise HTTPException(500, f"couldn't create the project folder: {e}") from e
 
     @app.post("/api/projects/{project_id}", dependencies=auth)
     def patch_project(

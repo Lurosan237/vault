@@ -53,6 +53,7 @@ class Project:
     updated_at: Optional[str] = None
     promoted_at: Optional[str] = None
     completed_at: Optional[str] = None
+    workspace: Optional[str] = None  # folder where it's being built (kickoff)
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Project":
@@ -72,6 +73,7 @@ class Project:
             updated_at=row["updated_at"],
             promoted_at=row["promoted_at"],
             completed_at=row["completed_at"],
+            workspace=row["workspace"] if "workspace" in row.keys() else None,
         )
 
     def short(self) -> str:
@@ -164,7 +166,7 @@ def update_progress(conn: sqlite3.Connection, pid: int, progress: int) -> None:
 
 
 def update_field(conn: sqlite3.Connection, pid: int, field_name: str, value) -> None:
-    if field_name not in {"title", "description", "size", "tags", "interest", "notes"}:
+    if field_name not in {"title", "description", "size", "tags", "interest", "notes", "workspace"}:
         raise ValueError(f"cannot update field: {field_name}")
     if field_name == "tags" and not isinstance(value, list):
         raise ValueError("tags must be a list")
