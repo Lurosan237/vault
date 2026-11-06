@@ -54,6 +54,7 @@ class Project:
     promoted_at: Optional[str] = None
     completed_at: Optional[str] = None
     workspace: Optional[str] = None  # folder where it's being built (kickoff)
+    claude_session: Optional[str] = None  # Claude app session working on it
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Project":
@@ -74,6 +75,7 @@ class Project:
             promoted_at=row["promoted_at"],
             completed_at=row["completed_at"],
             workspace=row["workspace"] if "workspace" in row.keys() else None,
+            claude_session=row["claude_session"] if "claude_session" in row.keys() else None,
         )
 
     def short(self) -> str:
@@ -132,10 +134,14 @@ def list_projects(
 
 
 def update_status(
-    conn: sqlite3.Connection, pid: int, new_status: str, *, touch_promoted: bool = False
+    conn: sqlite3.Connection, pid: int, new_status: str, *, touch_promoted: bool = False,
+    actor: str = "you",
 ) -> None:
     if new_status not in ALL_STATUSES:
         raise ValueError(f"invalid status: {new_status}")
+    before = conn.execute("SELECT status FROM projects WHERE id = ?", (pid,)).fetchone()
+    if before and before["status"] != new_status:
+        log_event(conn, pid, "status", new_status, actor=actor, commit=False)
     now = datetime.utcnow().isoformat(timespec="seconds")
     if touch_promoted and new_status == STATUS_ACTIVE:
         conn.execute(
@@ -155,8 +161,11 @@ def update_status(
     conn.commit()
 
 
-def update_progress(conn: sqlite3.Connection, pid: int, progress: int) -> None:
+def update_progress(conn: sqlite3.Connection, pid: int, progress: int, *, actor: str = "you") -> None:
     progress = max(0, min(100, progress))
+    before = conn.execute("SELECT progress FROM projects WHERE id = ?", (pid,)).fetchone()
+    if before and before["progress"] != progress:
+        log_event(conn, pid, "progress", f"{progress}%", value=progress, actor=actor, commit=False)
     now = datetime.utcnow().isoformat(timespec="seconds")
     conn.execute(
         "UPDATE projects SET progress=?, updated_at=? WHERE id=?",
@@ -166,7 +175,7 @@ def update_progress(conn: sqlite3.Connection, pid: int, progress: int) -> None:
 
 
 def update_field(conn: sqlite3.Connection, pid: int, field_name: str, value) -> None:
-    if field_name not in {"title", "description", "size", "tags", "interest", "notes", "workspace"}:
+    if field_name not in {"title", "description", "size", "tags", "interest", "notes", "workspace", "claude_session"}:
         raise ValueError(f"cannot update field: {field_name}")
     if field_name == "tags" and not isinstance(value, list):
         raise ValueError("tags must be a list")
@@ -182,6 +191,45 @@ def update_field(conn: sqlite3.Connection, pid: int, field_name: str, value) -> 
 def find_by_url(conn: sqlite3.Connection, url: str) -> Optional[Project]:
     row = conn.execute("SELECT * FROM projects WHERE source_url = ?", (url,)).fetchone()
     return Project.from_row(row) if row else None
+
+
+# ----- Activity feed ---------------------------------------------------------
+
+def actor_from_env() -> str:
+    """'claude' when called from inside a Claude Code session, else 'you'."""
+    import os
+
+    return "claude" if os.environ.get("CLAUDECODE") else "you"
+
+
+def log_event(
+    conn: sqlite3.Connection, pid: int, kind: str, text: str = "", *,
+    value: Optional[int] = None, actor: str = "you", commit: bool = True,
+) -> None:
+    conn.execute(
+        "INSERT INTO project_events (project_id, kind, text, value, actor) VALUES (?, ?, ?, ?, ?)",
+        (pid, kind, text[:1000], value, actor),
+    )
+    if commit:
+        conn.commit()
+
+
+def list_events(conn: sqlite3.Connection, pid: int, limit: int = 50) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM project_events WHERE project_id = ? ORDER BY id DESC LIMIT ?", (pid, limit)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def latest_events(conn: sqlite3.Connection) -> dict[int, dict]:
+    """The newest event per project."""
+    rows = conn.execute(
+        """
+        SELECT e.* FROM project_events e
+        JOIN (SELECT project_id, MAX(id) AS id FROM project_events GROUP BY project_id) m ON m.id = e.id
+        """
+    ).fetchall()
+    return {r["project_id"]: dict(r) for r in rows}
 
 
 # ----- Active mix (for the variety rule) ------------------------------------

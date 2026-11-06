@@ -27,8 +27,21 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     promoted_at TEXT,
     completed_at TEXT,
-    workspace TEXT                       -- folder where it's being built
+    workspace TEXT,                      -- folder where it's being built
+    claude_session TEXT                  -- the Claude app session working on it (local_...)
 );
+
+-- What happened on a project, newest last: the app's live activity feed.
+CREATE TABLE IF NOT EXISTS project_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,          -- progress | status | note | kickoff | session | post_request
+    text TEXT NOT NULL DEFAULT '',
+    value INTEGER,
+    actor TEXT NOT NULL DEFAULT 'you',   -- you | claude
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_events_project ON project_events(project_id, id);
 
 CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status);
 CREATE INDEX IF NOT EXISTS idx_projects_size ON projects(size);
@@ -155,6 +168,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(projects)")}
     if "workspace" not in cols:
         conn.execute("ALTER TABLE projects ADD COLUMN workspace TEXT")
+    if "claude_session" not in cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN claude_session TEXT")
 
 
 @contextmanager

@@ -1144,6 +1144,89 @@ def main() -> int:
                 assert Path(load_config(cfgfile).database) == (cfgfile.parent / "data" / "x.db").resolve()
                 print("  ✓ folder + PROJECT.md + claude://code/new link; re-open continues; migration; config-relative db")
 
+            # 57. live activity, session linking, explore, on-open helpers
+            print("\n[57] activity feed, Continue in Claude, Explore, app-open helpers...")
+            if _HAS_CONFIG:
+                import os as _os
+                from click.testing import CliRunner
+                from vault import cli as vcli
+                from vault import explore as ex
+                from vault.desktop import hours_since_last_scrape
+
+                # activity events: who did what
+                models.update_progress(conn, kid, 40, actor="claude")
+                models.update_status(conn, kid, models.STATUS_PAUSED)
+                evs = models.list_events(conn, kid)
+                assert (evs[0]["kind"], evs[0]["actor"]) == ("status", "you")
+                assert (evs[1]["kind"], evs[1]["value"], evs[1]["actor"]) == ("progress", 40, "claude")
+                models.update_progress(conn, kid, 40, actor="claude")
+                assert len(models.list_events(conn, kid)) == len(evs), "no event when nothing changed"
+                assert models.latest_events(conn)[kid]["kind"] == "status"
+
+                # the CLI, as a Claude session runs it: actor=claude, session linking, notes
+                cfgfile2 = Path(tmp) / "cli-config.yaml"
+                cfgfile2.write_text(f"database: {db_path.as_posix()}\n", encoding="utf-8")
+                runner = CliRunner()
+                env = {"CLAUDECODE": "1"}
+                r = runner.invoke(vcli.cli, ["--config", str(cfgfile2), "session", str(kid), "local_abc123def"], env=env)
+                assert r.exit_code == 0, r.output
+                r = runner.invoke(vcli.cli, ["--config", str(cfgfile2), "note", str(kid), "parser done"], env=env)
+                assert r.exit_code == 0, r.output
+                assert runner.invoke(vcli.cli, ["--config", str(cfgfile2), "session", str(kid), "bad id!"]).exit_code != 0
+                evs = models.list_events(conn, kid)
+                assert (evs[0]["kind"], evs[0]["text"], evs[0]["actor"]) == ("note", "parser done", "claude")
+                assert evs[1]["kind"] == "session" and models.get_project(conn, kid).claude_session == "local_abc123def"
+
+                # Continue in Claude: a linked project brings its chat back instead of a new session
+                ko.focus_claude = lambda: False
+                cont = ko.kickoff(conn, kcfg, kid)
+                assert cont["mode"] == "continue" and cont["url"] == "claude://claude.ai/epitaxy/local_abc123def"
+                fresh_one = ko.kickoff(conn, kcfg, kid, new_session=True, open_claude=False)
+                assert fresh_one["mode"] == "new" and "session" in parse_qs(urlsplit(fresh_one["url"]).query)["q"][0]
+                pj = client.get("/api/projects").json()["projects"]
+                me = next(x for x in pj if x["id"] == kid)
+                assert me["claude_session"] == "local_abc123def" and me["last_event"]["kind"] == "kickoff"
+                assert client.get(f"/api/projects/{kid}/events").json()["events"][0]["kind"] == "kickoff"
+                assert client.post(f"/api/projects/{kid}/kickoff").json()["mode"] == "continue"
+
+                # explore: config text edits keep comments; interests + subjects
+                ycfg = Path(tmp) / "explore-config.yaml"
+                ycfg.write_text("# my config\ninterests:\n  topics:\n    - ai   # main thing\n    - rust\n"
+                                "  blocklist:\n    - crypto\n\nlinkedin:\n  mode: review_queue\n", encoding="utf-8")
+                ecfg = Config(database=str(db_path))
+                ecfg.interests.topics = ["ai", "rust"]
+                assert ex.add_interest(ecfg, ycfg, "Space ")
+                assert not ex.add_interest(ecfg, ycfg, "space"), "no duplicates"
+                text = ycfg.read_text(encoding="utf-8")
+                assert "# main thing" in text and "    - space\n  blocklist:" in text and "space" in ecfg.interests.topics
+                assert load_config(ycfg).interests.topics == ["ai", "rust", "space"]
+                ex.add_subject(ecfg, ycfg, "3d printing")
+                ex.remove_subject(ecfg, ycfg, "biotech")
+                subs = load_config(ycfg).explore.subjects
+                assert "3d printing" in subs and "biotech" not in subs and "robotics" in subs
+                try:
+                    ex.clean_topic("<script>")
+                    raise AssertionError("bad topic accepted")
+                except ValueError:
+                    pass
+                calls = []
+                ex.fetch_subject = lambda s, take=4, days=2: calls.append(s) or [{"title": f"{s} news", "source": "X", "url": f"https://n.test/{s}", "published": None}]
+                ecfg.explore.subjects = ["space", "robotics"]
+                out = ex.explore(ecfg)
+                assert [x["subject"] for x in out["subjects"]] == ["space", "robotics"]
+                assert out["subjects"][0]["in_interests"] and not out["subjects"][1]["in_interests"]
+                ex.explore(ecfg)
+                assert len(calls) == 2, "second call served from cache"
+                eclient = TestClient(create_app(ecfg, ycfg))
+                assert eclient.get("/api/explore").json()["subjects"][1]["items"][0]["title"] == "robotics news"
+                assert eclient.post("/api/interests", json={"topic": "robotics"}).json()["added"]
+                assert TestClient(create_app(ecfg)).post("/api/interests", json={"topic": "x"}).status_code == 400
+
+                # app-open helper: how old is the last scrape
+                age = hours_since_last_scrape(str(db_path))
+                assert age is not None and age < 1, age
+                print("  ✓ events (you/claude), session link → Continue, Explore + interests (comments kept), scrape age")
+
     print("\n" + "=" * 60)
     print("ALL TESTS PASSED ✓")
     print("=" * 60)

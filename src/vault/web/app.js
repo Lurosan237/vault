@@ -78,8 +78,9 @@ const SOURCE_LABEL = {
   github_trending: "GitHub", hackernews: "Hacker News", devto: "dev.to",
   telegram: "Telegram", manual: "you", feeds: "RSS feeds",
 };
+// explore:<subject> finds read as "explore · <subject>"
 const sourceLabel = (s) => SOURCE_LABEL[s] ||
-  (s?.startsWith("n8n:") ? s.replace("n8n:", "n8n · ") : s?.startsWith("feed:") ? s.slice(5) : s);
+  (s?.startsWith("n8n:") ? s.replace("n8n:", "n8n · ") : s?.startsWith("feed:") ? s.slice(5) : s?.startsWith("explore:") ? s.replace("explore:", "explore · ") : s);
 // "dev.to · dev.to" says nothing twice; only show the domain when it adds something.
 const showDomain = (i) => {
   const d = domain(i.url), l = sourceLabel(i.source).toLowerCase();
@@ -289,9 +290,10 @@ document.addEventListener("keydown", (e) => {
   if (k === "t") return toggleTheme();
   if (k === "1") return (location.hash = "#/briefing");
   if (k === "2") return (location.hash = "#/inbox");
-  if (k === "3") return (location.hash = "#/projects");
-  if (k === "4") return (location.hash = "#/studio");
-  if (k === "5") return (location.hash = "#/desk");
+  if (k === "3") return (location.hash = "#/explore");
+  if (k === "4") return (location.hash = "#/projects");
+  if (k === "5") return (location.hash = "#/studio");
+  if (k === "6") return (location.hash = "#/desk");
   if (!cards.length) return;
   const i = cards.indexOf(focused);
   if (k === "j" || e.key === "ArrowDown" && i >= 0) { e.preventDefault(); setFocus(cards[Math.min(i + 1, cards.length - 1)]); }
@@ -305,7 +307,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "e") { e.preventDefault(); $(".note-input", focused)?.focus(); }
 });
 
-const KEYS = `<p class="keys"><kbd>J</kbd><kbd>K</kbd> move · <kbd>R</kbd> recreate · <kbd>N</kbd> build new · <kbd>S</kbd> skip · <kbd>E</kbd> note · <kbd>U</kbd> undo · <kbd>O</kbd> open · <kbd>1</kbd>–<kbd>5</kbd> pages · <kbd>T</kbd> theme</p>`;
+const KEYS = `<p class="keys"><kbd>J</kbd><kbd>K</kbd> move · <kbd>R</kbd> recreate · <kbd>N</kbd> build new · <kbd>S</kbd> skip · <kbd>E</kbd> note · <kbd>U</kbd> undo · <kbd>O</kbd> open · <kbd>1</kbd>–<kbd>6</kbd> pages · <kbd>T</kbd> theme</p>`;
 
 // ---------- views ---------------------------------------------------------
 
@@ -466,13 +468,38 @@ const SIZE_HELP = {
   weekend: "a quick win", month: "a real project", long_haul: "the big bet",
 };
 
-async function viewProjects() {
-  const { projects, mix, kickoff_on_start: kickoffOnStart } = await api("/api/projects");
+const baseName = (path) => String(path || "").split(/[\\/]/).pop();
+const EVENT_LABEL = {
+  progress: "progress", status: "status", note: "note", kickoff: "kickoff",
+  session: "linked", post_request: "post",
+};
+const LIVE_MINUTES = 10;
+const isLive = (ev) => ev && ev.actor === "claude" && Date.now() - parseTime(ev.created_at) < LIVE_MINUTES * 60000;
+let projectsPoll;
+let projectsSnapshot = "";
+const openTimelines = new Set();
+
+async function viewProjects({ quiet = false } = {}) {
+  clearTimeout(projectsPoll);
+  const data = await api("/api/projects");
+  const snap = JSON.stringify(data);
+  // Live refresh: poll quietly, redraw only when something changed.
+  const schedule = () => {
+    projectsPoll = setTimeout(() => {
+      if (location.hash.startsWith("#/projects")) viewProjects({ quiet: true }).catch(() => {});
+    }, 8000);
+  };
+  if (quiet && snap === projectsSnapshot) return schedule();
+  projectsSnapshot = snap;
+
+  const { projects, mix, kickoff_on_start: kickoffOnStart } = data;
   const byStatus = (s) => projects.filter((p) => p.status === s || (s === "backlog" && p.status === "candidate"));
   const gaps = ["weekend", "month", "long_haul"].filter((s) => !mix[s]);
+  const live = projects.filter((p) => isLive(p.last_event)).length;
+  const scrollY = window.scrollY;
 
   main.innerHTML = `
-    <div class="kicker"><b>Projects</b><span>what you're actually building</span></div>
+    <div class="kicker"><b>Projects</b><span>what you're actually building</span>${live ? `<span class="live-tag"><i></i>Claude working on ${live}</span>` : ""}</div>
     <h1 class="page-title">${byStatus("active").length} active · ${byStatus("backlog").length} in the backlog</h1>
     <div class="mix">${["weekend", "month", "long_haul"].map((s) => `
       <div class="mix-cell ${mix[s] ? "" : "gap"}">
@@ -484,9 +511,17 @@ async function viewProjects() {
       return `<section class="col ${s}"><h3>${l}<span>${ps.length}</span></h3>
         <div class="pcards">${ps.map(pcardHTML).join("") || `<div class="col-empty">—</div>`}</div></section>`;
     }).join("")}</div>`;
+  if (quiet) window.scrollTo(0, scrollY);
+  openTimelines.forEach((id) => loadTimeline(id));
 
-  main.onclick = null;
   $(".board", main).onclick = async (e) => {
+    const head = e.target.closest("[data-timeline]");
+    if (head) {
+      const id = Number(head.dataset.timeline);
+      if (openTimelines.has(id)) { openTimelines.delete(id); $(`#tl-${id}`)?.replaceChildren(); }
+      else { openTimelines.add(id); loadTimeline(id); }
+      return;
+    }
     const b = e.target.closest("[data-p]");
     if (!b) return;
     const id = Number(b.closest(".pcard").dataset.pid);
@@ -501,6 +536,7 @@ async function viewProjects() {
     if (a === "minus") body.progress = Math.max(0, p.progress - 10);
     try {
       if (a === "claude") return openInClaude(id);
+      if (a === "claude-new") return openInClaude(id, { fresh: true });
       await api(`/api/projects/${id}`, { method: "POST", body });
       if (a === "start" && kickoffOnStart) return openInClaude(id);
       if (a === "archive") toast(`Archived #${id}`, { label: "Undo", run: async () => { await api(`/api/projects/${id}`, { method: "POST", body: { status: p.status } }); viewProjects(); } });
@@ -512,36 +548,58 @@ async function viewProjects() {
     await api(`/api/projects/${id}`, { method: "POST", body: { size: sel.value } });
     viewProjects();
   });
+  schedule();
 }
 
-async function openInClaude(id) {
+async function loadTimeline(id) {
+  const box = $(`#tl-${id}`);
+  if (!box) return;
+  const { events } = await api(`/api/projects/${id}/events`);
+  box.innerHTML = events.length ? `<ol class="timeline">${events.map((ev) => `
+    <li class="${esc(ev.actor)}"><span class="who">${ev.actor === "claude" ? "Claude" : "You"}</span>
+      <span class="what"><b>${esc(EVENT_LABEL[ev.kind] || ev.kind)}</b> ${esc(ev.text)}</span>
+      <span class="when">${esc(ago(ev.created_at))}</span></li>`).join("")}</ol>`
+    : `<p class="hint">Nothing yet. Progress, notes and posts from Claude show up here as they happen.</p>`;
+}
+
+async function openInClaude(id, { fresh = false } = {}) {
   try {
-    const r = await api(`/api/projects/${id}/kickoff`, { method: "POST" });
-    if (r.opened) {
-      toast(`Opening Claude Code in ${r.workspace.split(/[\/]/).pop()} — confirm the folder in the Claude app`);
+    const r = await api(`/api/projects/${id}/kickoff${fresh ? "?new=1" : ""}`, { method: "POST" });
+    if (r.mode === "continue") {
+      if (r.opened) toast("Opening your chat for this project in Claude");
+      else toast("Couldn't open Claude automatically", { label: "Open chat", run: () => (location.href = r.url) });
+    } else if (r.opened) {
+      toast(`Opening Claude Code in ${baseName(r.workspace)} — confirm the folder in the Claude app`);
     } else {
       toast("Couldn't open Claude automatically", { label: "Open link", run: () => (location.href = r.url) });
     }
-  } catch (e) { toast(`Couldn't start the Claude session: ${e.message}`); }
+  } catch (e) { toast(`Couldn't open Claude: ${e.message}`); }
   viewProjects();
 }
 
 function pcardHTML(p) {
   const src = (p.notes || "").match(/inspired by (\S+)/)?.[1];
-  const btn = (a, l) => `<button class="btn small ${a === "start" || a === "done" ? "primary" : a === "claude" ? "accent" : ""}" data-p="${a}">${l}</button>`;
+  const btn = (a, l, cls = "") => `<button class="btn small ${cls}" data-p="${a}">${l}</button>`;
+  // Linked to a Claude chat → continue it; otherwise offer to start one.
+  const claude = p.claude_session
+    ? btn("claude", "Continue in Claude", "accent") + btn("claude-new", "New chat", "ghost")
+    : btn("claude", "Open in Claude", "accent");
   const actions = {
-    backlog: btn("start", "Start") + btn("archive", "Archive"),
-    candidate: btn("start", "Start") + btn("archive", "Archive"),
-    active: btn("claude", "Open in Claude") + btn("minus", "−10%") + btn("plus", "+10%") + btn("pause", "Pause") + btn("done", "Done"),
+    backlog: btn("start", "Start", "primary") + btn("archive", "Archive"),
+    candidate: btn("start", "Start", "primary") + btn("archive", "Archive"),
+    active: claude + btn("minus", "−10%") + btn("plus", "+10%") + btn("pause", "Pause") + btn("done", "Done", "primary"),
     paused: btn("resume", "Resume") + btn("archive", "Archive"),
     done: btn("reopen", "Reopen"),
   }[p.status] || "";
-  return `<article class="pcard" data-pid="${p.id}">
-    <h4>${esc(p.title)}</h4>
+  const ev = p.last_event;
+  return `<article class="pcard ${isLive(ev) ? "live" : ""}" data-pid="${p.id}">
+    <h4 data-timeline="${p.id}" title="Show activity">${esc(p.title)}</h4>
     <div class="pm">#${p.id} · ${p.size ? esc(SIZE_LABEL[p.size] || p.size) : `<select aria-label="Set size" style="padding:1px 4px;font-size:11.5px"><option value="">set size…</option>${Object.entries(SIZE_LABEL).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>`}${src ? ` · <a href="${esc(safeUrl(src))}" target="_blank" rel="noopener noreferrer">source ↗</a>` : ""}</div>
     ${p.description ? `<p>${esc(p.description)}</p>` : ""}
-    ${p.workspace ? `<div class="pm ws" title="${esc(p.workspace)}">▸ ${esc(p.workspace.split(/[\/]/).pop())}</div>` : ""}
+    ${p.workspace ? `<div class="pm ws" title="${esc(p.workspace)}">▸ ${esc(baseName(p.workspace))}${p.claude_session ? " · linked to Claude" : ""}</div>` : ""}
     ${p.status === "active" ? `<div class="bar" title="${p.progress}%"><i style="width:${Number(p.progress) || 0}%"></i></div>` : ""}
+    ${ev ? `<div class="activity" data-timeline="${p.id}"><i></i><span>${ev.actor === "claude" ? "Claude" : "You"} · ${esc(ago(ev.created_at))}</span> ${esc(EVENT_LABEL[ev.kind] || ev.kind)}: ${esc(ev.text.slice(0, 90))}</div>` : ""}
+    <div id="tl-${p.id}"></div>
     <div class="pa">${actions}</div>
   </article>`;
 }
@@ -870,6 +928,74 @@ async function draftAction(e) {
   } catch (err) { toast(err.message); }
 }
 
+// ---------- explore ---------------------------------------------------------
+
+async function viewExplore({ refresh = false } = {}) {
+  if (!main.querySelector(".explore-grid")) {
+    main.innerHTML = `<div class="kicker"><b>Explore</b><span>beyond your interests</span></div>
+      <h1 class="page-title">What's happening elsewhere</h1><p class="muted">Fetching headlines…</p>`;
+  }
+  const { subjects } = await api(`/api/explore${refresh ? "?refresh=1" : ""}`);
+  main.innerHTML = `
+    <div class="kicker"><b>Explore</b><span>beyond your interests</span><span>google news · last 2 days</span></div>
+    <h1 class="page-title">What's happening elsewhere</h1>
+    <p class="muted" style="margin:0">Fresh headlines on subjects you don't follow yet. Add a subject to your interests and the scrapers and the daily review start counting it.</p>
+    <div class="toolbar">
+      <form id="add-subject" class="drop" style="margin:0;flex:1">
+        <input class="input" name="s" maxlength="40" placeholder="Add a subject to watch, e.g. 3d printing" aria-label="New subject">
+        <button class="btn" type="submit">Add subject</button>
+      </form>
+      <button class="btn ghost" id="refresh">Refresh</button>
+    </div>
+    <div class="explore-grid">${subjects.map((s) => `
+      <section class="subject" data-subject="${esc(s.subject)}">
+        <header>
+          <h3>${esc(s.subject)}</h3>
+          ${s.in_interests
+            ? `<span class="stamp build_new">In your interests</span>`
+            : `<button class="btn small accent" data-x="interest">+ Add to interests</button>`}
+          <button class="btn ghost small" data-x="remove" title="Stop showing this subject">×</button>
+        </header>
+        ${s.error && !s.items.length ? `<p class="hint">Couldn't load: ${esc(s.error)}</p>` : ""}
+        <ol class="headlines">${s.items.map((h) => `
+          <li>
+            <a href="${esc(safeUrl(h.url))}" target="_blank" rel="noopener noreferrer">${esc(h.title)}</a>
+            <span class="pm">${esc(h.source)}${h.published ? ` · ${esc(ago(h.published))}` : ""}
+              <button class="btn ghost small" data-x="inbox" data-url="${esc(h.url)}" data-title="${esc(h.title)}">→ Inbox</button></span>
+          </li>`).join("") || `<li class="hint">Nothing new in the last 2 days.</li>`}</ol>
+      </section>`).join("")}</div>`;
+
+  $("#refresh").onclick = () => viewExplore({ refresh: true });
+  $("#add-subject").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/explore/subjects", { method: "POST", body: { topic: e.target.s.value } });
+      viewExplore();
+    } catch (err) { toast(err.message); }
+  };
+  $(".explore-grid", main).onclick = async (e) => {
+    const b = e.target.closest("[data-x]");
+    if (!b) return;
+    const subject = b.closest(".subject").dataset.subject;
+    try {
+      if (b.dataset.x === "interest") {
+        await api("/api/interests", { method: "POST", body: { topic: subject } });
+        toast(`“${subject}” is now one of your interests`);
+        viewExplore();
+      } else if (b.dataset.x === "remove") {
+        await api("/api/explore/subjects/remove", { method: "POST", body: { topic: subject } });
+        b.closest(".subject").remove();
+      } else if (b.dataset.x === "inbox") {
+        const r = await api("/api/inbox", { method: "POST", body: {
+          url: b.dataset.url, title: b.dataset.title, source: `explore:${subject}`, tags: [subject] } });
+        b.disabled = true;
+        b.textContent = r.added.length ? "In inbox ✓" : "Already there";
+        if (r.added.length) refreshStatus();
+      }
+    } catch (err) { toast(err.message); }
+  };
+}
+
 // ---------- router --------------------------------------------------------
 
 async function route() {
@@ -877,6 +1003,7 @@ async function route() {
   $$(".nav a").forEach((a) => a.classList.toggle("on", a.dataset.route === name));
   focused = null;
   clearTimeout(scrapePoll);
+  clearTimeout(projectsPoll);
   const slow = setTimeout(() => (main.innerHTML = `<div class="loading">Loading…</div>`), 150);
   main.onclick = null;
   try {
@@ -884,6 +1011,7 @@ async function route() {
     else if (name === "projects") await viewProjects();
     else if (name === "desk") await viewDesk();
     else if (name === "studio") await viewStudio();
+    else if (name === "explore") await viewExplore();
     else await viewBriefing(arg ? Number(arg) : null);
     clearTimeout(slow);
     main.focus({ preventScroll: true });

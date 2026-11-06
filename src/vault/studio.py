@@ -173,7 +173,8 @@ def generate_now(
 # ----- requests (Claude writes these) -----------------------------------------
 
 def request_draft(
-    conn: sqlite3.Connection, project_id: Optional[int], post_type: str, notes: str = ""
+    conn: sqlite3.Connection, project_id: Optional[int], post_type: str, notes: str = "",
+    *, actor: str = "you",
 ) -> int:
     """project_id None = a general post (e.g. a LinkedIn rant)."""
     if post_type not in POST_TYPES:
@@ -185,6 +186,10 @@ def request_draft(
         (project_id, post_type, (notes or "").strip()[:2000]),
     )
     conn.commit()
+    if project_id is not None:
+        label = POST_TYPES[post_type]["label"].lower()
+        extra = f": {notes.strip()[:200]}" if (notes or "").strip() else ""
+        models.log_event(conn, project_id, "post_request", f"asked for a {label} post{extra}", actor=actor)
     return cur.lastrowid  # type: ignore[return-value]
 
 

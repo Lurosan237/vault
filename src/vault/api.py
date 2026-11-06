@@ -80,6 +80,10 @@ class SampleIn(BaseModel):
     content: str
 
 
+class TopicIn(BaseModel):
+    topic: str
+
+
 class ProjectPatch(BaseModel):
     status: Optional[str] = None
     progress: Optional[int] = None
@@ -174,7 +178,9 @@ class _N8nProbe:
             time.sleep(self.every)
 
 
-def create_app(cfg: Config) -> FastAPI:
+def create_app(cfg: Config, config_path: Optional[Path] = None) -> FastAPI:
+    """config_path lets the app save interests / Explore subjects back to the
+    config file; without it those endpoints refuse."""
     dbmod.init_db(cfg.database)
     app = FastAPI(title="vault", version=__version__)
     hosts = {"127.0.0.1", "localhost", cfg.api.host}
@@ -357,21 +363,29 @@ def create_app(cfg: Config) -> FastAPI:
         if status and status not in models.ALL_STATUSES:
             raise HTTPException(400, f"status must be one of {models.ALL_STATUSES}")
         projects = models.list_projects(conn, status=status, limit=500)
+        latest = models.latest_events(conn)
         return {
-            "projects": [dataclasses.asdict(p) for p in projects],
+            "projects": [{**dataclasses.asdict(p), "last_event": latest.get(p.id)} for p in projects],
             "mix": models.active_size_counts(conn),
             "kickoff_on_start": cfg.projects.kickoff_on_start,
             "workspace_root": cfg.projects.workspace_root,
         }
 
+    @app.get("/api/projects/{project_id}/events", dependencies=auth)
+    def get_project_events(project_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        return {"events": models.list_events(conn, project_id, limit=100)}
+
     @app.post("/api/projects/{project_id}/kickoff", dependencies=auth)
-    def post_kickoff(project_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
-        """Folder + PROJECT.md, then a Claude Code session there (the Claude
-        app asks you to confirm the folder)."""
+    def post_kickoff(
+        project_id: int, new: bool = Query(default=False),
+        conn: sqlite3.Connection = Depends(get_conn),
+    ) -> dict[str, Any]:
+        """Bring back the project's linked Claude chat, or start a session in its
+        folder (new=1 forces a new one). The Claude app confirms the folder."""
         from vault import kickoff
 
         try:
-            return kickoff.kickoff(conn, cfg, project_id)
+            return kickoff.kickoff(conn, cfg, project_id, new_session=new)
         except ValueError as e:
             raise HTTPException(404, str(e)) from e
         except OSError as e:
@@ -479,6 +493,46 @@ def create_app(cfg: Config) -> FastAPI:
     def analyze_voice(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
         prof = _studio_call(studio.analyze_voice, conn, cfg)
         return {"profile": prof.to_dict(), "summary": prof.summary()}
+
+    # ----- explore ----------------------------------------------------------
+
+    def _config_file() -> Path:
+        if config_path is None or not Path(config_path).exists():
+            raise HTTPException(400, "this server wasn't started with a config file to save to")
+        return Path(config_path)
+
+    @app.get("/api/explore", dependencies=auth)
+    def get_explore(refresh: bool = Query(default=False)) -> dict[str, Any]:
+        from vault import explore
+
+        return explore.explore(cfg, refresh=refresh)
+
+    @app.post("/api/interests", dependencies=auth)
+    def post_interest(body: TopicIn) -> dict[str, Any]:
+        from vault import explore
+
+        try:
+            added = explore.add_interest(cfg, _config_file(), body.topic)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"added": added, "interests": cfg.interests.topics}
+
+    @app.post("/api/explore/subjects", dependencies=auth)
+    def post_subject(body: TopicIn) -> dict[str, Any]:
+        from vault import explore
+
+        try:
+            explore.add_subject(cfg, _config_file(), body.topic)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"subjects": cfg.explore.subjects}
+
+    @app.post("/api/explore/subjects/remove", dependencies=auth)
+    def remove_subject(body: TopicIn) -> dict[str, Any]:
+        from vault import explore
+
+        explore.remove_subject(cfg, _config_file(), body.topic)
+        return {"subjects": cfg.explore.subjects}
 
     # ----- scrape ---------------------------------------------------------
 

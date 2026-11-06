@@ -121,6 +121,25 @@ class ProjectsConfig:
     kickoff_on_start: bool = True
 
 
+DEFAULT_EXPLORE_SUBJECTS = ['space', 'robotics', 'electronics', 'climate tech', 'biotech', 'cybersecurity', 'hardware', 'game development', 'startups', 'science']
+
+
+@dataclass
+class ExploreConfig:
+    """Subjects outside your interests, shown on the Explore page."""
+    subjects: list[str] = field(default_factory=lambda: list(DEFAULT_EXPLORE_SUBJECTS))
+    per_subject: int = 4
+    cache_minutes: int = 30
+
+
+@dataclass
+class AppConfig:
+    """What the desktop app does when it opens."""
+    start_n8n: bool = True                  # start local n8n if it isn't running
+    stop_n8n_on_quit: bool = True           # ...and stop it again if the app started it
+    catchup_scrape_after_hours: int = 12    # scrape on open if the last scrape is older (0 = off)
+
+
 @dataclass
 class ApiConfig:
     """Local HTTP API (`vault serve`) that n8n and the desktop app talk to."""
@@ -140,6 +159,8 @@ class Config:
     api: ApiConfig = field(default_factory=ApiConfig)
     inbox: InboxConfig = field(default_factory=InboxConfig)
     projects: ProjectsConfig = field(default_factory=ProjectsConfig)
+    app: AppConfig = field(default_factory=AppConfig)
+    explore: ExploreConfig = field(default_factory=ExploreConfig)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Config":
@@ -150,6 +171,8 @@ class Config:
         api_data = data.get("api", {})
         inbox_data = data.get("inbox", {})
         projects_data = data.get("projects", {})
+        app_data = data.get("app", {})
+        explore_data = data.get("explore", {})
 
         return cls(
             database=data.get("database", "data/vault.db"),
@@ -215,6 +238,16 @@ class Config:
             projects=ProjectsConfig(
                 workspace_root=projects_data.get("workspace_root", ProjectsConfig.workspace_root),
                 kickoff_on_start=bool(projects_data.get("kickoff_on_start", True)),
+            ),
+            app=AppConfig(
+                start_n8n=bool(app_data.get("start_n8n", True)),
+                stop_n8n_on_quit=bool(app_data.get("stop_n8n_on_quit", True)),
+                catchup_scrape_after_hours=int(app_data.get("catchup_scrape_after_hours", 12)),
+            ),
+            explore=ExploreConfig(
+                subjects=[str(x).lower() for x in explore_data.get("subjects", DEFAULT_EXPLORE_SUBJECTS)],
+                per_subject=int(explore_data.get("per_subject", 4)),
+                cache_minutes=int(explore_data.get("cache_minutes", 30)),
             ),
         )
 
@@ -303,6 +336,16 @@ def save_config(cfg: Config, path: str | Path = DEFAULT_CONFIG_PATH) -> None:
         "projects": {
             "workspace_root": cfg.projects.workspace_root,
             "kickoff_on_start": cfg.projects.kickoff_on_start,
+        },
+        "app": {
+            "start_n8n": cfg.app.start_n8n,
+            "stop_n8n_on_quit": cfg.app.stop_n8n_on_quit,
+            "catchup_scrape_after_hours": cfg.app.catchup_scrape_after_hours,
+        },
+        "explore": {
+            "subjects": cfg.explore.subjects,
+            "per_subject": cfg.explore.per_subject,
+            "cache_minutes": cfg.explore.cache_minutes,
         },
     }
     with p.open("w") as f:

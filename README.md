@@ -137,10 +137,11 @@ vault app                               # same, from a terminal
 vault shortcut                          # add "vault" to the Start Menu (--remove to undo)
 ```
 
-The app runs the local API in the tray and opens the UI in its own Edge app window. Closing the window keeps the API up for n8n; **Quit vault** in the tray menu stops it. The tray menu can also start a scrape or start/open n8n. Pages:
+The app runs the local API in the tray and opens the UI in its own Edge app window. **When it opens**, it also starts n8n if it isn't running and runs a catch-up scrape if the last one is more than 12 hours old (`app:` in `config.yaml`); on Quit it stops n8n again if it started it. Closing the window keeps the API up for n8n; **Quit vault** in the tray menu stops it. The tray menu can also start a scrape or start/open n8n. Pages:
 
 - **Briefing**: the latest review as a front page: headline, summary, themes, and a card per find with relevance, what it is, why it matters to you, and recreate / new-idea suggestions. Decide with the buttons or the keyboard (`J`/`K` move, `R` recreate, `N` build new, `S` skip, `E` note, `U` undo).
 - **Inbox**: everything found, with filters and search; drop a link to add it to the next review.
+- **Explore**: fresh headlines (Google News, last 2 days) on subjects outside your interests (`explore.subjects`): space, robotics, electronics, biotech and more. **+ Add to interests** adds a subject to `interests.topics` (your comments in the file are kept); **→ Inbox** sends one headline to the next review. Add or remove subjects from the page.
 - **Projects**: backlog / active / paused / done, plus the weekend · month · long-haul mix. **Start** hands the project to Claude Code (see below).
 - **Studio**: LinkedIn posts in your voice (see below).
 - **Desk**: review status, scrape now, n8n status and the endpoint to post to, sources, interests.
@@ -153,7 +154,9 @@ Clicking **Start** on a project (or running `vault kickoff <id>`):
 2. writes `PROJECT.md` there with what vault knows about it: the find it came from, why it matters to you, the reviewer's recreate and new-idea plans, and your notes;
 3. opens a new Claude Code session in that folder (a `claude://code/new` link). The Claude app asks you to confirm the folder. The prompt is filled in but not sent, so you can adjust it first.
 
-The session is told to plan first and ask before building. It keeps vault in sync from the project folder: `vault progress`, `vault note`, `vault drafts request` at milestones (so the Studio gets a post to write), and `vault done`. **Open in Claude** on an active project opens a new session that picks up where the code stands. Set `projects.kickoff_on_start: false` to make Start only change the status.
+The session is told to plan first and ask before building. It keeps vault in sync from the project folder: `vault progress`, `vault note`, `vault drafts request` at milestones (so the Studio gets a post to write), and `vault done`. The session's first step links itself to the project (`vault session <id> <session>`). From then on the card shows **Continue in Claude**, which opens *that* chat again (the app's `claude://claude.ai/epitaxy/<session>` link), plus **New chat** if you really want a fresh one.
+
+**Live activity:** every progress change, status change, note, kickoff and post request is logged with who did it (Claude or you). Each project card shows the latest one (pulsing while Claude has been active in the last 10 minutes); click the title for the full timeline. The Projects page refreshes itself every 8 seconds. Set `projects.kickoff_on_start: false` to make Start only change the status.
 
 ### Studio (LinkedIn)
 

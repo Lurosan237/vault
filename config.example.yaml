@@ -75,6 +75,28 @@ projects:
   workspace_root: D:/vault-projects   # one folder per project, with PROJECT.md
   kickoff_on_start: true             # false = Start only changes the status
 
+# What the desktop app does when it opens, so collection never sits idle.
+app:
+  start_n8n: true                  # start local n8n if it isn't running
+  stop_n8n_on_quit: true           # ...and stop it on Quit if vault started it
+  catchup_scrape_after_hours: 12   # scrape on open if the last scrape is older (0 = off)
+
+# Explore page: news on subjects outside your interests (Google News, no key).
+explore:
+  subjects:
+    - space
+    - robotics
+    - electronics
+    - climate tech
+    - biotech
+    - cybersecurity
+    - hardware
+    - game development
+    - startups
+    - science
+  per_subject: 4
+  cache_minutes: 30
+
 # LinkedIn posting behavior
 linkedin:
   mode: review_queue         # review_queue | auto

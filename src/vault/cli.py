@@ -226,7 +226,7 @@ def promote(ctx: click.Context, project_id: int):
     if not p.size:
         if not click.confirm(f"#{project_id} has no size set. Promote anyway?", default=False):
             return
-    models.update_status(conn, project_id, models.STATUS_ACTIVE, touch_promoted=True)
+    models.update_status(conn, project_id, models.STATUS_ACTIVE, touch_promoted=True, actor=models.actor_from_env())
     console.print(f"[green]✓[/green] #{project_id} → active")
     _show_mix_warn(conn)
 
@@ -237,7 +237,7 @@ def promote(ctx: click.Context, project_id: int):
 def pause(ctx: click.Context, project_id: int):
     """Pause an active project."""
     conn = _get_conn(ctx)
-    models.update_status(conn, project_id, models.STATUS_PAUSED)
+    models.update_status(conn, project_id, models.STATUS_PAUSED, actor=models.actor_from_env())
     console.print(f"[green]✓[/green] #{project_id} → paused")
 
 
@@ -247,7 +247,7 @@ def pause(ctx: click.Context, project_id: int):
 def resume(ctx: click.Context, project_id: int):
     """Resume a paused project."""
     conn = _get_conn(ctx)
-    models.update_status(conn, project_id, models.STATUS_ACTIVE)
+    models.update_status(conn, project_id, models.STATUS_ACTIVE, actor=models.actor_from_env())
     console.print(f"[green]✓[/green] #{project_id} → active")
 
 
@@ -257,10 +257,10 @@ def resume(ctx: click.Context, project_id: int):
 def done(ctx: click.Context, project_id: int):
     """Mark a project as done."""
     conn = _get_conn(ctx)
-    models.update_status(conn, project_id, models.STATUS_DONE)
+    models.update_status(conn, project_id, models.STATUS_DONE, actor=models.actor_from_env())
     p = models.get_project(conn, project_id)
     if p:
-        models.update_progress(conn, project_id, 100)
+        models.update_progress(conn, project_id, 100, actor=models.actor_from_env())
     console.print(f"[green]✓[/green] #{project_id} → done 🎉")
 
 
@@ -270,7 +270,7 @@ def done(ctx: click.Context, project_id: int):
 def archive(ctx: click.Context, project_id: int):
     """Archive a project (killed or no longer interesting)."""
     conn = _get_conn(ctx)
-    models.update_status(conn, project_id, models.STATUS_ARCHIVED)
+    models.update_status(conn, project_id, models.STATUS_ARCHIVED, actor=models.actor_from_env())
     console.print(f"[green]✓[/green] #{project_id} → archived")
 
 
@@ -288,6 +288,7 @@ def note(ctx: click.Context, project_id: int, text: str):
     stamp = f"[{p.updated_at}] " if p.updated_at else ""
     new_notes = (p.notes + "\n" if p.notes else "") + stamp + text
     models.update_field(conn, project_id, "notes", new_notes)
+    models.log_event(conn, project_id, "note", text, actor=models.actor_from_env())
     console.print(f"[green]✓[/green] note added to #{project_id}")
 
 
@@ -298,7 +299,7 @@ def note(ctx: click.Context, project_id: int, text: str):
 def progress(ctx: click.Context, project_id: int, percent: int):
     """Set progress (0-100) on an active project."""
     conn = _get_conn(ctx)
-    models.update_progress(conn, project_id, percent)
+    models.update_progress(conn, project_id, percent, actor=models.actor_from_env())
     console.print(f"[green]✓[/green] #{project_id} progress: {percent}%")
 
 
@@ -580,7 +581,24 @@ def serve(ctx: click.Context, host: str | None, port: int | None):
         f"(token {'required' if token_set else 'not set'}; db {cfg.database})",
         highlight=False,
     )
-    uvicorn.run(create_app(cfg), host=host, port=port, log_level="info")
+    uvicorn.run(create_app(cfg, Path(ctx.obj["config_path"])), host=host, port=port, log_level="info")
+
+
+@cli.command()
+@click.argument("project_id", type=int)
+@click.argument("session_id")
+@click.pass_context
+def session(ctx: click.Context, project_id: int, session_id: str):
+    """Register the Claude app session working on a project (run by that session)."""
+    conn = _get_conn(ctx)
+    if not models.get_project(conn, project_id):
+        raise click.ClickException(f"no project #{project_id}")
+    session_id = session_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{6,80}", session_id):
+        raise click.ClickException("that doesn't look like a session id (expected local_...)")
+    models.update_field(conn, project_id, "claude_session", session_id)
+    models.log_event(conn, project_id, "session", "Claude session connected", actor=models.actor_from_env())
+    console.print(f"[green]✓[/green] project #{project_id} is linked to this Claude session")
 
 
 @cli.command()
@@ -594,7 +612,7 @@ def kickoff(ctx: click.Context, project_id: int, no_open: bool):
     conn = _get_conn(ctx)
     p = models.get_project(conn, project_id)
     if p and p.status in (models.STATUS_BACKLOG, models.STATUS_CANDIDATE, models.STATUS_PAUSED):
-        models.update_status(conn, project_id, models.STATUS_ACTIVE, touch_promoted=True)
+        models.update_status(conn, project_id, models.STATUS_ACTIVE, touch_promoted=True, actor=models.actor_from_env())
     try:
         res = ko.kickoff(conn, ctx.obj["config"], project_id, open_claude=not no_open)
     except ValueError as e:
@@ -1065,7 +1083,8 @@ def drafts_request(ctx: click.Context, project_id: int | None, post_type: str, n
     from vault import studio
 
     try:
-        rid = studio.request_draft(_get_conn(ctx), project_id, post_type, notes)
+        rid = studio.request_draft(_get_conn(ctx), project_id, post_type, notes,
+                                   actor=models.actor_from_env())
     except ValueError as e:
         raise click.ClickException(str(e)) from e
     console.print(f"[green]✓[/green] request #{rid} queued for the writer")
