@@ -449,6 +449,11 @@ def create_app(cfg: Config, config_path: Optional[Path] = None) -> FastAPI:
         studio.cancel_request(conn, request_id)
         return {"ok": True}
 
+    @app.post("/api/studio/write-now", dependencies=auth)
+    def post_write_now(conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
+        """Run now: a Claude session in vault's folder, writer prompt filled in."""
+        return _studio_call(studio.write_now, conn)
+
     @app.post("/api/studio/generate", dependencies=auth)
     def post_generate(body: GenerateIn, conn: sqlite3.Connection = Depends(get_conn)) -> dict[str, Any]:
         ready = studio.instant_writer(cfg)

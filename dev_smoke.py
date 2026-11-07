@@ -1222,6 +1222,17 @@ def main() -> int:
                 assert eclient.post("/api/interests", json={"topic": "robotics"}).json()["added"]
                 assert TestClient(create_app(ecfg)).post("/api/interests", json={"topic": "x"}).status_code == 400
 
+                # Run now: writer session in vault's folder, only when requests wait
+                assert eclient.post("/api/studio/write-now").status_code in (200, 400)
+                studio.request_draft(conn, kid, "quick_win", "shipped it")
+                rn = client.post("/api/studio/write-now").json()
+                q2 = parse_qs(urlsplit(rn["url"]).query)
+                assert rn["pending"] >= 1 and not rn["opened"] and "WRITER.md" in q2["q"][0]
+                assert Path(q2["folder"][0]).name == Path(__file__).resolve().parent.name
+                for r_ in studio.list_requests(conn, "pending"):
+                    studio.cancel_request(conn, r_["id"])
+                assert client.post("/api/studio/write-now").status_code == 400, "nothing waiting"
+
                 # app-open helper: how old is the last scrape
                 age = hours_since_last_scrape(str(db_path))
                 assert age is not None and age < 1, age

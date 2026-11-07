@@ -756,7 +756,10 @@ async function viewStudio() {
               <span class="muted">waiting ${esc(ago(r.created_at))}</span>
               <button class="btn ghost small" data-cancel="${r.id}">Cancel</button>
             </div>`).join("")}
-          <p class="hint">Claude writes these with the 8:00 review — or now: in the Claude app, open <b>Scheduled → vault — write drafts → Run now</b>.</p>
+          <div class="compose-actions">
+            <button class="btn primary" id="c-run">Run now</button>
+            <span class="hint">Opens Claude in vault's folder with the writer ready — confirm the folder and press Enter. Otherwise Claude writes these with the 8:00 review.</span>
+          </div>
         </div>` : ""}
     </section>
 
@@ -815,6 +818,14 @@ async function viewStudio() {
       viewStudio();
     } catch (err) { toast(err.message); b.disabled = false; b.textContent = "Write now"; }
   };
+  $("#c-run")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/studio/write-now", { method: "POST" });
+      if (r.opened) toast(`Opening Claude with ${r.pending} request${r.pending > 1 ? "s" : ""} — press Enter there; drafts appear here in a minute`);
+      else toast("Couldn't open Claude automatically", { label: "Open link", run: () => (location.href = r.url) });
+      watchForDrafts(st.drafts.length);
+    } catch (e) { toast(e.message); }
+  });
   $$("[data-cancel]", main).forEach((b) => b.onclick = async () => {
     await api(`/api/studio/requests/${b.dataset.cancel}/cancel`, { method: "POST" });
     viewStudio();
@@ -858,6 +869,21 @@ async function viewStudio() {
     await api(`/api/studio/voice/samples/${b.dataset.delSample}/delete`, { method: "POST" });
     viewStudio().then(() => { $("#voice").open = true; });
   });
+}
+
+// After Run now, refresh the Studio when the new drafts land (up to ~5 min).
+let draftWatch;
+function watchForDrafts(countBefore, tries = 0) {
+  clearTimeout(draftWatch);
+  if (tries > 60 || !location.hash.startsWith("#/studio")) return;
+  draftWatch = setTimeout(async () => {
+    const st = await api("/api/studio").catch(() => null);
+    if (st && st.drafts.length > countBefore) {
+      toast("New draft from Claude is in");
+      return viewStudio();
+    }
+    watchForDrafts(countBefore, tries + 1);
+  }, 5000);
 }
 
 function draftHTML(d, max) {
