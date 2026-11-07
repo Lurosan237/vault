@@ -13,6 +13,8 @@ Commands (all require the chat to be in config.telegram.allowed_chat_ids):
 - /drafts                — list drafts
 - /approve <draft_id>    — approve a draft
 - /reject <draft_id>     — reject a draft
+- /research <topic>      — queue research for the scheduled Claude scout task
+                           (also: "research <topic>"; no topic = list the queue)
 
 Non-command messages: any URL in the text is extracted, metadata fetched,
 saved to the inbox with auto-tags for the next review. Great for forwarding articles
@@ -32,6 +34,7 @@ from typing import Optional
 from vault import config as cfgmod
 from vault import db as dbmod
 from vault import inbox, models
+from vault import scout as scoutmod
 from vault.post_generator import generate_draft, save_draft
 # scraper is lazy-imported in cmd_scrape (it pulls in requests)
 from vault.voice_analyzer import (
@@ -223,19 +226,21 @@ def save_link_to_inbox(conn: sqlite3.Connection, info: LinkInfo) -> int:
 
 def cmd_help() -> str:
     return (
-        "**vault — your project + content machine**\n\n"
+        "*vault — your project + content machine*\n\n"
         "*Commands:*\n"
         "/list [status]   — list projects (default: active)\n"
         "/mix             — show your active size mix\n"
         "/next            — show the next project to work on\n"
-        "/add \\<title\\>   — add a project manually\n"
+        "/add <title>     — add a project manually\n"
         "/scrape          — run the weekly scrape now\n"
-        "/draft \\<id\\>    — generate a LinkedIn draft for project \\<id\\>\n"
+        "/draft <id>      — generate a LinkedIn draft for project <id>\n"
         "/drafts          — list pending drafts\n"
-        "/approve \\<id\\>  — approve a draft (optionally with --edit)\n"
-        "/reject \\<id\\>   — reject a draft\n"
+        "/approve <id>    — approve a draft\n"
+        "/reject <id>     — reject a draft\n"
+        "/research <topic> — queue it for the Claude scout task; I message you the result\n"
         "/status          — show vault stats (projects, drafts, voice)\n\n"
-        "*Or just send me any URL* — I'll fetch the metadata and save it as a candidate."
+        "*Or just send me any URL* — I'll fetch the metadata and save it as a candidate.\n"
+        "*Or write* research <topic> — same as /research."
     )
 
 
@@ -454,6 +459,47 @@ class VaultBot:
     def _conn(self) -> sqlite3.Connection:
         return dbmod.connect(self.db_path)
 
+    # ----- research (vault scout) -----
+
+    def _research(self, chat_id: int, topic: str) -> str:
+        """Queue it for the scheduled Claude task; the result comes back via deliver()."""
+        conn = self._conn()
+        try:
+            if not topic:
+                pending = scoutmod.list_requests(conn, "pending")
+                if not pending:
+                    return "what should I research? e.g. research local-first sync engines"
+                lines = [f"{len(pending)} research request(s) waiting:"]
+                lines += [f"  #{r['id']} {r['topic'][:80]}" for r in pending[:10]]
+                return "\n".join(lines)
+            try:
+                rid = scoutmod.request_research(conn, topic, chat_id=chat_id)
+            except ValueError as e:
+                return str(e)
+            ahead = len(scoutmod.list_requests(conn, "pending")) - 1
+            queue = f" ({ahead} ahead of it)" if ahead > 0 else ""
+            return (f"queued research #{rid}{queue}: {topic}\n"
+                    "the vault scout task picks it up on its next run; I'll message you here "
+                    "with the summary when it's done.")
+        finally:
+            conn.close()
+
+    def pending_results(self) -> list[tuple[int, int, str]]:
+        """Finished research not yet sent: (request_id, chat_id, text)."""
+        conn = self._conn()
+        try:
+            return [(r["id"], r["chat_id"], scoutmod.format_result(r))
+                    for r in scoutmod.unnotified(conn)]
+        finally:
+            conn.close()
+
+    def mark_sent(self, request_id: int) -> None:
+        conn = self._conn()
+        try:
+            scoutmod.mark_notified(conn, request_id)
+        finally:
+            conn.close()
+
     # ----- single-message dispatch (for tests) -----
 
     def handle_message(self, chat_id: int, text: str) -> str:
@@ -464,6 +510,11 @@ class VaultBot:
         if not text:
             return "send me a URL to save, or /help for commands."
 
+        # "research X" / "/research X" — checked before URLs so a topic can contain one
+        topic = scoutmod.parse_topic(text)
+        if topic is not None:
+            return self._research(chat_id, topic)
+
         # commands
         if text.startswith("/"):
             return self._handle_command(chat_id, text)
@@ -471,7 +522,7 @@ class VaultBot:
         # non-command: extract URLs
         urls = extract_urls(text)
         if not urls:
-            return "no URL found. try /add \\<title\\> or /help."
+            return "no URL found. send a link, research <topic>, or /help."
 
         # save each URL
         conn = self._conn()
@@ -559,14 +610,53 @@ class VaultBot:
                 "  pip install 'python-telegram-bot>=20.7'"
             ) from e
 
+        from telegram.error import BadRequest, Forbidden  # type: ignore
+
         app = Application.builder().token(token).build()
         self._ptb = app
+
+        async def _send(chat_id: int, text: str, markdown: bool) -> None:
+            # Telegram's legacy Markdown parser rejects unbalanced _ * ` (project
+            # titles, usage lines like <draft_id>) and the whole reply is lost.
+            # Fall back to plain text instead; split at Telegram's 4096 limit.
+            for chunk in [text[i:i + 4000] for i in range(0, len(text), 4000)] or [""]:
+                if markdown:
+                    try:
+                        await app.bot.send_message(chat_id, chunk, parse_mode="Markdown",
+                                                   disable_web_page_preview=True)
+                        continue
+                    except BadRequest as e:
+                        log.debug("markdown rejected (%s), sending plain", e)
+                await app.bot.send_message(chat_id, chunk, disable_web_page_preview=True)
+
+        async def _deliver_loop() -> None:
+            # The scout task writes results into the DB; check every minute and
+            # send any that haven't gone out yet.
+            import asyncio
+            loop = asyncio.get_running_loop()
+            while True:
+                try:
+                    for rid, chat_id, text in await loop.run_in_executor(None, self.pending_results):
+                        try:
+                            await _send(chat_id, text, False)
+                        except (BadRequest, Forbidden) as e:
+                            # chat gone / bot blocked: retrying won't help, don't loop forever
+                            log.warning("research #%s can't be sent to chat %s: %s", rid, chat_id, e)
+                        await loop.run_in_executor(None, self.mark_sent, rid)
+                except Exception:  # noqa: BLE001 — network etc.: keep the loop alive, retry next minute
+                    log.exception("couldn't deliver research results")
+                await asyncio.sleep(60)
+
+        async def _post_init(application) -> None:
+            application.create_task(_deliver_loop())
+
+        app.post_init = _post_init
 
         async def _start(update, context):
             if not self._is_allowed(update.effective_chat.id):
                 await update.message.reply_text("not authorized.")
                 return
-            await update.message.reply_text(cmd_help(), parse_mode="Markdown")
+            await _send(update.effective_chat.id, cmd_help(), True)
 
         async def _cmd_handler(update, context):
             chat_id = update.effective_chat.id
@@ -575,10 +665,11 @@ class VaultBot:
             import asyncio
             loop = asyncio.get_running_loop()
             reply = await loop.run_in_executor(None, self.handle_message, chat_id, text)
-            await update.message.reply_text(reply, parse_mode="Markdown", disable_web_page_preview=True)
+            await _send(chat_id, reply, True)
 
         app.add_handler(CommandHandler(["start", "help", "status", "list", "mix", "next",
-                                        "add", "draft", "drafts", "approve", "reject", "scrape"],
+                                        "add", "draft", "drafts", "approve", "reject", "scrape",
+                                        "research"],
                                        _cmd_handler))
         # non-command: any text message
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, _cmd_handler))

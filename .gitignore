@@ -31,3 +31,6 @@ users/
 data/
 .mavis/
 .claude/settings.local.json
+
+# vault scout research jobs
+data/scout/

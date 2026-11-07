@@ -69,11 +69,14 @@ Work in `D:\vault_phase5_v2`. Use the project's own executable:
 7. **Check.** Run `vault briefing` to confirm it saved.
 8. **Post requests.** Run `vault drafts pending`. If it lists any `requests`, follow
    `D:\vault_phase5_v2\review\WRITER.md` to write them. If there are none, skip this step.
+9. **Research requests.** Run `vault research pending`. If it lists any `requests`, follow
+   `D:\vault_phase5_v2\review\SCOUT.md` to research them (the `vault research` commands it
+   names are allowed). If there are none, skip this step.
 
 ## Final report (your last message)
 
-At most 6 lines: the number of items reviewed, the top 3 picks (`#id title — relevance — one
-reason`), and any source or submit errors.
+At most 7 lines: the number of items reviewed, the top 3 picks (`#id title — relevance — one
+reason`), topics researched (if any), and any source or submit errors.
 
 ## Rules
 

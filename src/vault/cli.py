@@ -1121,6 +1121,91 @@ def drafts_submit(ctx: click.Context, path: str):
         sys.exit(1)
 
 
+# ---------- research (vault scout) -------------------------------------------
+
+@cli.group()
+def research():
+    """Research requests: queued from Telegram, done by the scheduled Claude scout task."""
+    pass
+
+
+@research.command("request")
+@click.argument("topic", nargs=-1, required=True)
+@click.pass_context
+def research_request(ctx: click.Context, topic: tuple[str, ...]):
+    """Queue a topic for the scout task (same as "research X" in Telegram)."""
+    from vault import scout
+
+    try:
+        rid = scout.request_research(_get_conn(ctx), " ".join(topic))
+    except ValueError as e:
+        raise click.ClickException(str(e)) from e
+    console.print(f"[green]✓[/green] research #{rid} queued for the scout task")
+
+
+@research.command("pending")
+@click.option("--out", default=None, type=click.Path(), help="write JSON here (UTF-8)")
+@click.pass_context
+def research_pending(ctx: click.Context, out: str | None):
+    """Research requests waiting for the scout task, with the answer format, as JSON."""
+    from vault import scout
+
+    _emit_json(scout.research_payload(_get_conn(ctx)), out)
+
+
+@research.command("submit")
+@click.argument("path", type=click.Path(allow_dash=True))
+@click.pass_context
+def research_submit(ctx: click.Context, path: str):
+    """Store research results from a JSON file (or - for stdin): report + inbox items."""
+    from vault import scout
+
+    raw = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8-sig")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise click.ClickException(f"not valid JSON: {e}") from e
+    res = scout.submit_research(_get_conn(ctx), ctx.obj["config"], payload)
+    for s_ in res["saved"]:
+        console.print(f"[green]✓[/green] research #{s_['request_id']} → {s_['report']} "
+                      f"(inbox {', '.join(f'#{i}' for i in s_['inbox_ids'] if i > 0) or 'unchanged'})",
+                      highlight=False)
+    for rid in res["failed"]:
+        console.print(f"[yellow]✓[/yellow] research #{rid} marked failed", highlight=False)
+    for e in res["errors"]:
+        console.print(f"  [yellow]! {e}[/yellow]", highlight=False)
+    if res["errors"] and not (res["saved"] or res["failed"]):
+        sys.exit(1)
+
+
+@research.command("list")
+@click.option("--status", default=None, help="pending | done | failed | cancelled (default: all)")
+@click.pass_context
+def research_list(ctx: click.Context, status: str | None):
+    """List research requests."""
+    from vault import scout
+
+    rows = scout.list_requests(_get_conn(ctx), status, limit=30)
+    if not rows:
+        console.print("no research requests.")
+        return
+    for r in rows:
+        console.print(f"#{r['id']:<4} {r['status']:<9} {r['created_at'][:16]}  {r['topic'][:70]}",
+                      highlight=False, markup=False)
+
+
+@research.command("cancel")
+@click.argument("request_id", type=int)
+@click.pass_context
+def research_cancel(ctx: click.Context, request_id: int):
+    """Cancel a pending research request."""
+    from vault import scout
+
+    if not scout.cancel_request(_get_conn(ctx), request_id):
+        raise click.ClickException(f"#{request_id} isn't pending")
+    console.print(f"[green]✓[/green] research #{request_id} cancelled")
+
+
 # ---------- config -----------------------------------------------------------
 
 @cli.group()

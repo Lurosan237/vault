@@ -124,6 +124,23 @@ CREATE TABLE IF NOT EXISTS draft_requests (
     done_at TEXT
 );
 
+-- "research X" from Telegram; the scheduled scout task fulfils them (review/SCOUT.md).
+CREATE TABLE IF NOT EXISTS research_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic TEXT NOT NULL,
+    chat_id INTEGER,                          -- Telegram chat to tell when done (NULL = CLI)
+    status TEXT NOT NULL DEFAULT 'pending',   -- pending | done | failed | cancelled
+    summary TEXT NOT NULL DEFAULT '',
+    report_path TEXT,
+    sources TEXT NOT NULL DEFAULT '[]',       -- JSON: [{url, title, why}]
+    inbox_ids TEXT NOT NULL DEFAULT '[]',     -- JSON: report item first, then sources
+    researcher TEXT,
+    error TEXT,
+    notified INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    done_at TEXT
+);
+
 -- One analysis per item; a re-review replaces it.
 CREATE TABLE IF NOT EXISTS analyses (
     item_id INTEGER PRIMARY KEY REFERENCES inbox_items(id) ON DELETE CASCADE,
